@@ -49,6 +49,30 @@ class YouTubeTests(unittest.TestCase):
         self.assertTrue(self.api.command("cancel", {"youtube_id": "demo_vid001"})["cancelled"])
 
 
+class YouTubeSetupTests(unittest.TestCase):
+    def setUp(self):
+        self.find_stream = tool("youtube_setup").find_stream
+        self.api = MagicMock()
+
+    def test_stream_lookup_reads_every_page_and_asks_for_details_one_stream_at_a_time(self):
+        self.api.request.side_effect = [
+            {"items": [{"id": "old", "snippet": {"title": "Other"}},
+                       {"id": "fixed", "snippet": {"title": "Smash House"}}], "nextPageToken": "page2"},
+            {"items": [{"id": "fixed", "contentDetails": {"isReusable": False}}]},
+            {"items": [{"id": "house", "snippet": {"title": "Smash House"}}]},
+            {"items": [{"id": "house", "contentDetails": {"isReusable": True}}]}]
+        self.assertEqual(self.find_stream(self.api)["id"], "house")
+        calls = [call.args[2] for call in self.api.request.call_args_list]
+        # A full page of contentDetails is what YouTube rejects on a channel with many streams.
+        self.assertEqual([c["part"] for c in calls if "mine" in c], ["id,snippet", "id,snippet"])
+        self.assertEqual(calls[2]["pageToken"], "page2")
+        self.assertEqual([c["id"] for c in calls if "id" in c], ["fixed", "house"])
+
+    def test_stream_lookup_reports_none_so_setup_creates_one(self):
+        self.api.request.side_effect = [{"items": [{"id": "old", "snippet": {"title": "Other"}}]}]
+        self.assertIsNone(self.find_stream(self.api))
+
+
 class ObsHelperTests(unittest.TestCase):
     def setUp(self):
         self.module = tool("obs_output")
