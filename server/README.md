@@ -10,19 +10,61 @@ The server is built to the "public tools" rule for the Mac mini.
 
 - **Reading is static.** After every change the server writes the boards to `data/export/public/<EXPORT_KEY>/state.json`. The page reads that file from a static host. Phones never ask the mini for a board.
 - **Reads are public but unguessable.** There is no passcode on reading. The address contains `EXPORT_KEY`, a long random value that is never committed. Players get it inside their invite link, `https://smash.abaziz.org/#k=<key>`, and their phone remembers it. Anyone who is given the link can read the boards; changing the key cuts everyone off until they get the new link.
-- **Three narrow endpoints**, each rate limited and each checking the house passcode:
+- **Narrow endpoints**, each rate limited and each checking the house passcode:
 
 | Endpoint | In | Out |
 | --- | --- | --- |
 | `POST /read` | one camera frame | the fields read from it; the image is never stored |
 | `POST /games` | one game record | an acknowledgement with that game's result |
 | `POST /resolve` | one game id and an action | an acknowledgement |
+| `POST /broadcast` | create, status, finish, cancel or retry for one challenge | the broadcast and OBS output status |
 
-- **One folder, no credentials.** Everything lives under `server/`. The passcode is kept only as a SHA-256 hash. Nothing is pushed anywhere by this process.
+- **Local settings.** Board files live under `server/`. The passcode is kept as a SHA-256 hash. Optional streaming controls use the local OBS WebSocket password from the server environment. The publishing account holds the storage credentials.
 - **No image is ever written to disk.** The text the reader recognised in each frame is logged (see "Scan log"), so the reader can be improved from real scans.
 - **It binds to one address** (`127.0.0.1` by default) and refuses to bind to all interfaces.
 
 Publishing `data/export/public/` to the static host is a separate job, `publish_export.py`, run from a different account because it holds the storage credential and the server must not. See "Publishing the boards". The host is Cloudflare R2, and it is set up. The boards on the site update once the server and the publish job are running on the mini.
+
+## Challenges, streams, and results
+
+Players has a Challenge button. The player chooses an opponent and creates the
+challenge. The page opens House stream, titled with the two players' tags. One
+challenge can be active at a time.
+
+The server creates an unlisted YouTube event titled with the two tags and binds
+it to the configured reusable YouTube encoder stream. It sets OBS's streaming
+destination from that stream, then starts the output. YouTube automatically
+starts broadcasting. The page shows Live after the YouTube API confirms it.
+Players can then start their fight.
+
+A background worker runs only for an active challenge. Once live, it requests a
+1920-pixel-wide PNG from the capture source in OBS and feeds the image directly
+to the existing macOS results reader. The image stays in memory. It first
+requires several gameplay frames with the timer or damage percentages visible.
+This prevents the previous match's stats screen from being scored at startup.
+
+At the end, press A to show both players' stats panels and leave them visible for
+a few seconds. Two matching reads of the challenged players trigger stream
+shutdown. Complete, consistent results are submitted automatically using the
+existing game and rating logic. The challenge ID makes retries idempotent.
+The YouTube video ID is saved on the game, so its detail page plays the replay.
+
+If the stats are incomplete, the stream still ends and the page offers Review
+result with the fields that were read. Finish manually and Cancel challenge are
+available for recovery. An active challenge holds its slot until it is scored
+or cancelled. An ended challenge can be followed by another one. Cancelled
+unstarted events are removed from YouTube, while completed videos are preserved.
+
+YouTube credentials and the OBS password stay in the mini's local configuration.
+The public export includes the current challenge, its status, and its video ID.
+A timed-out YouTube create request is recovered by looking up the challenge's
+unique description marker. The worker never blindly inserts a second event.
+
+Complete the one-time setup in [tools/README.md](../tools/README.md). Both the
+server and frontend need this version installed. The site's existing publishing
+job exports challenge status with the board. This workflow uses three-stock 1v1
+results, matching the existing reader. The first real capture-card test should
+verify gameplay recognition, readable stats, and the channel's embedding access.
 
 ## Scoring
 

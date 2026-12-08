@@ -1,8 +1,8 @@
 /* Smash House Board.
    Reading: the boards are a JSON file on the static host; the page never asks the Mac mini
    for a board, so it works whether or not the mini is up.
-   Writing: three small calls to the mini (read a camera frame, submit a game, dispute or
-   settle a game), each needing the house code. Games logged while the mini is unreachable
+   Writing: calls to the mini read a camera frame, submit or settle a game, and control
+   an optional match broadcast. Each needs the house code. Games logged while the mini is unreachable
    wait on this phone and are sent later. No image is kept anywhere. */
 (() => {
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
@@ -56,6 +56,8 @@
   let lastResult = null;   // what the "done" screen shows
   let boardKind = "current";
   let boardPrev = false;
+  let streamTimer = null;
+  let streamBusy = false;
   let camera = null;       // the live camera stream while scanning
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -211,6 +213,8 @@
   // ---------- chrome ----------
 
   function chrome(tab) {
+    document.title = "Smash House Board";
+    clearTimeout(streamTimer);
     stopCamera();
     const queued = store.get("queue", []).length;
     const parts = [];
@@ -234,7 +238,7 @@
     if (store.get("code", "")) return false;
     chrome("");
     app.innerHTML = `<h1>House code</h1>
-      <p class="lede">Needed to log or change a game. Ask anyone who plays at the house.</p>
+      <p class="lede">Needed to log a result or control a broadcast. Ask anyone who plays at the house.</p>
       <form id="gate"><label for="code">Code</label>
       <input id="code" type="password" autocomplete="off" required />
       <p class="error" role="alert">${esc(msg || "")}</p>
@@ -353,7 +357,8 @@
       month: "Everyone starts level each month. Only this month's games count.",
       alltime: "Ongoing rating from every game since placement.",
     }[boardKind];
-    app.innerHTML = `${installCardHtml()}
+    app.innerHTML = `${state.config.stream_controls || state.broadcast ? '<p><a class="btn" href="#/stream">House stream</a></p>' : ""}
+      ${installCardHtml()}
       <div class="seg" role="group" aria-label="Board">${Object.keys(names).map((k) =>
         `<button type="button" data-kind="${k}" aria-pressed="${k === boardKind}">${names[k]}</button>`).join("")}</div>
       ${state.launch && state.launch.active && !period ? "" : `<div class="sub"><strong>${esc(b.label)}</strong>
@@ -369,6 +374,159 @@
     }));
     const prev = document.getElementById("prev");
     if (prev) prev.addEventListener("click", () => { boardPrev = !boardPrev; renderBoard(); });
+  }
+
+  function youtubeIdFromLink(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:") return null;
+      let id = null;
+      if (url.hostname === "youtu.be") id = url.pathname.slice(1);
+      else if (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) {
+        if (url.pathname === "/watch") id = url.searchParams.get("v");
+        else id = url.pathname.match(/^\/live\/([A-Za-z0-9_-]{11})\/?$/)?.[1];
+      }
+      return /^[A-Za-z0-9_-]{11}$/.test(id || "") ? id : null;
+    } catch { return null; }
+  }
+
+  const challengeActive = () => state.broadcast && !["ended", "cancelled"].includes(state.broadcast.status);
+
+  function renderChallenge() {
+    if (!me()) { location.hash = "#/me"; return; }
+    if (needCode()) return;
+    chrome("players");
+    if (challengeActive()) {
+      app.innerHTML = `<h1>Challenge</h1><p>${esc(state.broadcast.p1)} and ${esc(state.broadcast.p2)} have the current match.</p>
+        <a class="btn go" href="#/stream">Open House stream</a>`;
+      return;
+    }
+    const opponents = state.players.filter((player) => !same(player.tag, me()));
+    const pending = store.get("challenge-request", null);
+    app.innerHTML = `<h1>Challenge</h1><p class="lede">Who are you playing, ${esc(me())}?</p>
+      <form id="challenge-form">
+        <label for="opponent">Choose a player</label>
+        <select id="opponent" required><option value="">Choose a player</option>${opponents.map((player) =>
+          `<option value="${esc(player.tag)}" ${pending && same(pending.p2, player.tag) ? "selected" : ""}>${esc(player.tag)}</option>`).join("")}</select>
+        <p>The stream starts when you create the challenge. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
+        ${!state.config.stream_controls ? '<p class="note">The Mac mini needs its YouTube and results-reader setup before challenges can go live.</p>' : ""}
+        <p class="error" id="challenge-error" role="alert"></p>
+        <button class="btn go" type="submit" ${!state.config.stream_controls || !opponents.length ? "disabled" : ""}>Challenge player</button>
+      </form><p><a href="#/players">Back to players</a></p>`;
+    document.getElementById("challenge-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const opponent = document.getElementById("opponent").value;
+      if (!opponent) return;
+      const previous = store.get("challenge-request", null);
+      const request = previous && same(previous.p1, me()) && same(previous.p2, opponent)
+        ? previous : { p1: me(), p2: opponent, client_id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2) };
+      store.set("challenge-request", request);
+      const button = event.target.querySelector("button");
+      button.disabled = true;
+      try {
+        const out = await api("/broadcast", { action: "challenge", ...request });
+        store.del("challenge-request");
+        state.broadcast = out.broadcast;
+        store.set("state", state);
+        location.hash = "#/stream";
+      } catch (error) {
+        if (error.status === 401) return renderChallenge();
+        if (error.status === 409) {
+          const out = await api("/broadcast", { action: "status" }).catch(() => null);
+          if (out?.broadcast) {
+            state.broadcast = out.broadcast;
+            location.hash = "#/stream";
+            return;
+          }
+        }
+        const message = document.getElementById("challenge-error");
+        if (message) message.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+  }
+
+  function renderStream() {
+    chrome("stream");
+    const match = state.broadcast;
+    if (match) document.title = match.p1 + " vs. " + match.p2 + " | Smash House";
+    const labels = { creating: "Preparing your YouTube broadcast", starting: "Starting the stream",
+      waiting: "Waiting for YouTube", live: "Live", stopping: "Saving the replay and result",
+      needs_result: "Replay saved · result needs review", ended: "Match finished", cancelled: "Challenge cancelled" };
+    const participant = match && (same(me(), match.p1) || same(me(), match.p2));
+    const canControl = participant && store.get("code", "") && challengeActive();
+    app.innerHTML = `<h1>${match ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
+      ${match ? `<p role="status">${labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
+      ${match?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id) && match.status !== "cancelled" ? `
+        <iframe title="House match" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
+          src="https://www.youtube-nocookie.com/embed/${match.youtube_id}"></iframe>
+        <p><a href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p>` : ""}
+      ${match?.error ? `<p class="note" role="status">${esc(match.error)}</p>` : ""}
+      ${match?.status === "live" ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
+      <p class="error" id="stream-error" role="alert"></p>
+      ${canControl ? `
+        ${match.error ? '<button class="btn" data-stream="retry">Retry connection</button>' : ""}
+        ${["starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">Finish manually</button>' : ""}
+        ${match.status === "needs_result" ? '<button class="btn go" id="stream-result">Review result</button>' : ""}
+        <p><button class="btn quiet" data-stream="cancel">Cancel challenge</button></p>` : ""}
+      ${participant && !store.get("code", "") && challengeActive() ? '<a class="btn" href="#/stream/manage">Manage match</a>' : ""}
+      ${match?.game_id ? `<p><a class="btn go" href="#/game/${match.game_id}">View result</a></p>` : ""}
+      ${!challengeActive() ? '<p><a class="btn" href="#/challenge">Challenge a player</a></p>' : ""}
+      <p><a href="#/players">Players</a></p>`;
+    app.querySelectorAll("[data-stream]").forEach((button) =>
+      button.addEventListener("click", () => streamCommand(button.dataset.stream)));
+    const result = document.getElementById("stream-result");
+    if (result) result.addEventListener("click", () => {
+      const fields = match.suggested_result || {};
+      draft = newDraft({ p1: fields.p1 || match.p1, p2: fields.p2 || match.p2, challenge_id: match.id,
+        winner: fields.winner || "", stocks: fields.stocks || null,
+        length: mmss(fields.duration_s), stats: fields.stats || null,
+        replay: match.youtube_id ? "https://www.youtube.com/watch?v=" + match.youtube_id : "" });
+      location.hash = "#/log";
+    });
+    streamTimer = setTimeout(pollStream, 5000);
+  }
+
+  async function pollStream() {
+    if (!location.hash.startsWith("#/stream")) return;
+    const previous = JSON.stringify(state.broadcast);
+    const participant = state.broadcast && (same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
+    if (participant && store.get("code", "")) {
+      const out = await api("/broadcast", { action: "status" }).catch(() => null);
+      if (out) {
+        state.broadcast = out.broadcast;
+        if (out.result && !state.games.some((game) => game.id === out.result.id)) {
+          state.games.push(out.result);
+          catchUp();
+        }
+        store.set("state", state);
+      }
+    } else await refresh();
+    if (!location.hash.startsWith("#/stream")) return;
+    if (previous !== JSON.stringify(state.broadcast)) renderStream();
+    else streamTimer = setTimeout(pollStream, 5000);
+  }
+
+  async function streamCommand(action) {
+    if (streamBusy) return;
+    streamBusy = true;
+    clearTimeout(streamTimer);
+    app.querySelectorAll("[data-stream]").forEach((button) => { button.disabled = true; });
+    try {
+      const out = await api("/broadcast", { action, challenge_id: state.broadcast?.id });
+      state.broadcast = out.broadcast;
+      store.set("state", state);
+      if (location.hash.startsWith("#/stream")) renderStream();
+    } catch (error) {
+      if (location.hash.startsWith("#/stream")) {
+        const message = document.getElementById("stream-error");
+        if (message) message.textContent = error.message;
+        streamTimer = setTimeout(pollStream, 5000);
+      }
+    } finally {
+      streamBusy = false;
+      app.querySelectorAll("[data-stream]").forEach((button) => { button.disabled = false; });
+    }
   }
 
   // ---------- logging a game ----------
@@ -660,6 +818,8 @@
         <label id="lenlab">Loser's "Out at" time, if you have it</label>
         ${wheelsHtml(d.length)}
         <p class="muted small">Drag each number. Leave the minutes on – if you don't have the time.</p>
+        <label for="replay">YouTube replay link (optional)</label>
+        <input id="replay" type="url" value="${esc(d.replay || "")}" />
         ${both ? stakesHtml(d.p1.trim(), d.p2.trim()) : ""}
         <p class="muted small" style="margin-top:14px">The game counts as soon as you submit. The player who lost has ${state.config.dispute_hours} hours to dispute it.</p>
         <p class="error" role="alert" id="err"></p>
@@ -670,6 +830,7 @@
     const read = () => {
       d.p1 = document.getElementById("p1").value; d.p2 = document.getElementById("p2").value;
       d.length = wheelsValue();
+      d.replay = document.getElementById("replay").value.trim();
     };
     wheelsStart(d.length);
     ["p1", "p2"].forEach((id) => document.getElementById(id).addEventListener("change", () => { read(); renderLog(); }));
@@ -697,13 +858,15 @@
       if (!m) return fail("Set the time on the two wheels, or leave the minutes on – for no time.");
       duration = +m[1] * 60 + +m[2] || null;
     }
+    const youtubeId = youtubeIdFromLink(d.replay);
+    if (d.replay && !youtubeId) return fail("Enter a YouTube watch, live, or share link.");
     if (!d.body) {
       d.body = { played_at: new Date().toISOString(), client_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()) };
     }
     const body = Object.assign(d.body, {
       p1, p2, winner: same(d.winner, p1) ? p1 : p2, stocks: d.stocks, duration_s: duration,
       char1: d.char1, char2: d.char2, stats: d.stats, logged_by: me() || null, not_duplicate: !!notDuplicate,
-      scan: d.scan || null,
+      scan: d.scan || null, youtube_id: youtubeId, challenge_id: d.challenge_id || null,
     });
     button.disabled = true;
     try {
@@ -839,6 +1002,10 @@
         <div class="mid">beat</div>
         <a class="side" href="#/p/${enc(g.loser)}">${avatar(g.loser, "lg")}<div class="t">${esc(g.loser)}</div>
           <div class="${g.delta === null ? "muted small" : "down num"}">${g.delta === null ? "lost" : "−" + g.delta}</div></a></div>
+      ${g.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(g.youtube_id) ? `<h2>Match replay</h2>
+        <iframe title="Match replay" loading="lazy" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
+          src="https://www.youtube-nocookie.com/embed/${g.youtube_id}"></iframe>
+        <a href="https://www.youtube.com/watch?v=${g.youtube_id}">Watch on YouTube</a>` : ""}
       <p class="muted small" style="text-align:center;margin-top:10px">${when(g.at)} · ${stocksText(g.stocks)}${g.duration_s ? " · out at " + mmss(g.duration_s) : ""}${g.logged_by ? " · logged by " + esc(g.logged_by) : ""}</p>
       ${frozen ? `<div class="note down"><b>Disputed by ${esc(g.disputed_by)}</b> on ${when(g.disputed_at)}. It does not count until both players agree.</div>`
         : `<div class="note">${esc(g.reason)}</div>`}
@@ -871,7 +1038,7 @@
 
   function renderPlayers() {
     chrome("players");
-    app.innerHTML = `<h1>Players</h1>${state.players.length ? `<ul class="card list">${state.players.map((p) =>
+    app.innerHTML = `<div class="page-heading"><h1>Players</h1><a class="btn" href="#/challenge">Challenge</a></div>${state.players.length ? `<ul class="card list">${state.players.map((p) =>
       `<li class="${same(p.tag, me()) ? "me" : ""}"><a href="#/p/${enc(p.tag)}">${avatar(p.tag)}
        <span class="body"><span class="t">${esc(p.tag)}</span>
        <span class="s">${p.placed ? emblem(p.league, "sm") + esc(p.label) + " · " : ""}<span class="num">${p.wins}-${p.losses}</span>${p.last ? "" : " · no games yet"}</span></span>
@@ -1118,6 +1285,10 @@
     // A new phone says who it is before anything else, unless it chose to just watch.
     if (!me() && !store.get("watching", false)) return renderMe(true);
     switch (parts[0]) {
+      case "challenge": return renderChallenge();
+      case "stream":
+        if (parts[1] === "manage" && needCode()) return;
+        return renderStream();
       case "log": return renderLog();
       case "done": return renderDone();
       case "games": return renderGames();

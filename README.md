@@ -2,6 +2,11 @@
 
 A leaderboard for 1v1 Super Smash Bros. Ultimate games in our house. You scan the results screen with your phone, the game is logged, and everyone's rating, league and rank update.
 
+With the optional OBS and YouTube setup, players can create one challenge at a
+time from Players. The challenge gets its own livestream and replay, and the
+capture-card results screen is read automatically at the end. Setup is covered
+in [tools/README.md](tools/README.md).
+
 The board is at [smash.abaziz.org](https://smash.abaziz.org/). It only shows anything if you have the invite link.
 
 ## How it fits together
