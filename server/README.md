@@ -38,7 +38,7 @@ starts broadcasting. The page shows Live after the YouTube API confirms it.
 Players can then start their fight.
 
 A background worker runs only for an active challenge. Once live, it requests a
-1280-pixel-wide PNG from the capture source in OBS and feeds the image directly
+1920-pixel-wide PNG from the capture source in OBS and feeds the image directly
 to the existing macOS results reader. The image stays in memory. It first
 requires several gameplay frames with the timer or damage percentages visible.
 This prevents the previous match's stats screen from being scored at startup.

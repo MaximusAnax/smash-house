@@ -40,7 +40,7 @@ def main():
             if args.action == "screenshot":
                 source = os.environ.get("OBS_CAPTURE_SOURCE") or client.get_current_program_scene().current_program_scene_name
                 image = client.send("GetSourceScreenshot", {
-                    "sourceName": source, "imageFormat": "png", "imageWidth": 1280,
+                    "sourceName": source, "imageFormat": "png", "imageWidth": 1920,
                 }, raw=True)
                 print(json.dumps({"image": image["imageData"], "active": status.output_active}))
                 return 0

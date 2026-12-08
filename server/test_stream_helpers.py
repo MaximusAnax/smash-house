@@ -77,6 +77,7 @@ class ObsHelperTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(json.loads(text)["active"])
         self.assertEqual(self.client.send.call_args.args[1]["sourceName"], "Switch Capture")
+        self.assertEqual(self.client.send.call_args.args[1]["imageWidth"], 1920)
         self.assertNotIn("secret", text)
 
     def test_configuration_selects_the_bound_youtube_destination(self):
