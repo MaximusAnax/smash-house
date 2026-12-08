@@ -17,6 +17,27 @@ import broadcast
 import server
 
 PLAY = {"screen": "other", "players": [], "debug_text": [["6:52.34", 0.85, 0.05, 0.03, 1]]}
+# What the reader returned for three frames of one real fight through the capture card (tags
+# replaced). There is no timer, a tag in view makes it call the frame "victory", and the % is
+# read once, missed once and misread twice.
+FIGHT = [
+    {"screen": "victory", "players": [], "debug_text": [
+        ["Quill", 0.510, 0.411, 0.026, 1], ["Cobalt", 0.644, 0.449, 0.025, 1],
+        ["126%", 0.676, 0.853, 0.07, 1], ["Cobalt", 0.301, 0.935, 0.016, 1], ["Quill", 0.687, 0.935, 0.02, 1]]},
+    {"screen": "other", "players": [], "debug_text": [
+        ["57,7", 0.285, 0.853, 0.07, 1], ["1263", 0.674, 0.853, 0.085, 1], ["Cobalt", 0.301, 0.932, 0.019, 1]]},
+    {"screen": "victory", "players": [], "debug_text": [
+        ["Cobalt", 0.612, 0.103, 0.025, 1], ["Quill", 0.561, 0.492, 0.028, 1],
+        ["68\u0e3f%", 0.286, 0.853, 0.07, 1], ["1283", 0.673, 0.853, 0.085, 1], ["Cobalt", 0.298, 0.933, 0.021, 1]]}]
+# The victory splash and a stats screen the reader did not recognise as one: names, and the
+# stats screen's own figures, which are low on the screen but small.
+NOT_A_FIGHT = [
+    {"screen": "victory", "players": [], "debug_text": [
+        ["CAPTAIN", 0.138, 0.053, 0.052, 1], ["FALCON", 0.139, 0.093, 0.054, 1], ["Cobalt", 0.192, 0.170, 0.041, 1]]},
+    {"screen": "other", "players": [], "debug_text": [
+        ["2", 0.371, 0.041, 0.137, 1], ["2:22", 0.283, 0.558, 0.096, 1], ["1", 0.390, 0.693, 0.037, 1],
+        ["3", 0.799, 0.693, 0.039, 1], ["-3", 0.371, 0.767, 0.044, 1], ["-1", 0.786, 0.770, 0.041, 1],
+        ["O", 0.798, 0.848, 0.041, 1], ["OK", 0.404, 0.920, 0.031, 1]]}]
 RESULT = {"screen": "stats", "stocks_left": 2, "players": [
     {"tag": "Cobalt", "place": 1, "falls": 1, "sds": 0, "kos": 3, "out_at": None},
     {"tag": "Quill", "place": 2, "falls": 3, "sds": 0, "kos": 1, "out_at": "2:30"}], "missing": []}
@@ -158,6 +179,28 @@ class ChallengeTests(unittest.TestCase):
         self.tick(4)
         self.raw = {"screen": "victory", "players": []}
         self.tick(4)
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(4)
+        self.assertTrue(self.active)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 0)
+
+    def test_a_real_fight_without_a_timer_counts_as_gameplay(self):
+        match = self.challenge()
+        self.tick(3)
+        for frame in FIGHT:
+            self.raw = copy.deepcopy(frame)
+            self.tick()
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(3)
+        self.assertEqual(broadcast.current(self.conn)["status"], "ended")
+        self.assertEqual(len(server.build_state(self.conn)["games"]), 1)
+        self.assertEqual(broadcast.current(self.conn)["id"], match["id"])
+
+    def test_results_screens_do_not_count_as_gameplay(self):
+        self.live()
+        for frame in NOT_A_FIGHT * 3:
+            self.raw = copy.deepcopy(frame)
+            self.tick()
         self.raw = copy.deepcopy(RESULT)
         self.tick(4)
         self.assertTrue(self.active)

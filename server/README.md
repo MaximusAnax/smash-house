@@ -40,7 +40,8 @@ Players can then start their fight.
 A background worker runs only for an active challenge. Once live, it requests a
 1920-pixel-wide PNG from the capture source in OBS and feeds the image directly
 to the existing macOS results reader. The image stays in memory. It first
-requires several gameplay frames with the timer or damage percentages visible.
+requires several gameplay frames in a row: a timer at the top, or a damage figure at
+the bottom (one is enough, and its % may be misread).
 This prevents the previous match's stats screen from being scored at startup.
 
 At the end, press A to show both players' stats panels and leave them visible for

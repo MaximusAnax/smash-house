@@ -183,10 +183,17 @@ def read_results(conn, match):
                     and isinstance(item[2], (int, float)) and item[2] < 0.25
                     and re.fullmatch(r"\d{1,2}:\d{2}(?:[.,:]\d{1,2})?", str(item[0]).strip())
                     for item in text)
-        damage = sum(1 for item in text if isinstance(item, list) and len(item) >= 3
+        # Text recognition often misses one fighter's damage and reads the stylised % of the
+        # other as a digit or symbol ("1263", "57,7"). So one damage figure is enough, and a
+        # tall number low on the screen counts without its %. Nothing on the stats screen is
+        # that tall that low: its figures there are under 0.05 of the height.
+        damage = any(isinstance(item, list) and len(item) >= 4
                      and isinstance(item[2], (int, float)) and item[2] > 0.65
-                     and re.search(r"\d.*%", str(item[0])))
-        gameplay = raw.get("screen") not in ("stats", "error", "detail") and (clock or damage >= 2)
+                     and (re.search(r"\d.*%", str(item[0]))
+                          or (isinstance(item[3], (int, float)) and item[3] >= 0.06
+                              and re.fullmatch(r"\d\S{0,5}", str(item[0]).strip())))
+                     for item in text)
+        gameplay = raw.get("screen") not in ("stats", "error", "detail") and (clock or damage)
         count = match["seen_play"] + 1 if gameplay else 0
         save(conn, match, seen_play=count)
         return
