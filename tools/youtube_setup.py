@@ -6,10 +6,34 @@ import os
 from pathlib import Path
 import tempfile
 
-from google_auth_oauthlib.flow import InstalledAppFlow
+
+def find_stream(api):
+    """Return the channel's reusable stream named Smash House, or None.
+
+    Titles are listed without contentDetails: on a channel with many streams YouTube
+    answers a full page of contentDetails with a 500. Every page is read, and only
+    the streams with the right title are looked up in detail.
+    """
+    page = ""
+    while True:
+        params = {"part": "id,snippet", "mine": "true", "maxResults": 50}
+        if page:
+            params["pageToken"] = page
+        data = api.request("GET", "liveStreams", params)
+        for item in data.get("items", []):
+            if item.get("snippet", {}).get("title") != "Smash House":
+                continue
+            detail = api.request("GET", "liveStreams", {"part": "id,contentDetails", "id": item["id"]})
+            for stream in detail.get("items", []):
+                if stream.get("contentDetails", {}).get("isReusable"):
+                    return stream
+        page = data.get("nextPageToken")
+        if not page:
+            return None
 
 
 def main():
+    from google_auth_oauthlib.flow import InstalledAppFlow
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client-secrets", required=True, type=Path)
     parser.add_argument("--output", type=Path,
@@ -28,10 +52,7 @@ def main():
     os.environ["YOUTUBE_CREDENTIALS_FILE"] = str(args.output.resolve())
     from youtube_live import YouTube
     api = YouTube()
-    existing = api.request("GET", "liveStreams", {"part": "id,snippet,contentDetails", "mine": "true", "maxResults": 50})
-    stream = next((item for item in existing.get("items", [])
-                   if item["snippet"]["title"] == "Smash House"
-                   and item.get("contentDetails", {}).get("isReusable")), None)
+    stream = find_stream(api)
     if stream is None:
         stream = api.request("POST", "liveStreams", {"part": "snippet,cdn,contentDetails"}, {
             "snippet": {"title": "Smash House"},
