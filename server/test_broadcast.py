@@ -1,8 +1,10 @@
-"""Regression checks for OBS retries, match ownership, and older board databases."""
+"""Challenge lifecycle checks with simulated OBS, YouTube, and OCR."""
 
-import json
+import base64
+import copy
 import hashlib
 from http.server import ThreadingHTTPServer
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -14,135 +16,284 @@ from urllib.request import Request, urlopen
 import broadcast
 import server
 
+PLAY = {"screen": "other", "players": [], "debug_text": [["6:52.34", 0.85, 0.05, 0.03, 1]]}
+RESULT = {"screen": "stats", "stocks_left": 2, "players": [
+    {"tag": "Cobalt", "place": 1, "falls": 1, "sds": 0, "kos": 3, "out_at": None},
+    {"tag": "Quill", "place": 2, "falls": 3, "sds": 0, "kos": 1, "out_at": "2:30"}], "missing": []}
 
-class BroadcastTests(unittest.TestCase):
+
+class ChallengeTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         root = Path(self.directory.name)
-        settings = {
-            "DATA_DIR": root, "DB_PATH": root / "smash.db",
-            "PUBLIC_DIR": root / "export/public/dev",
-            "PRIVATE_DIR": root / "export/private", "BACKUP_DIR": root / "backups",
-            "LOG_DIR": root / "logs",
-        }
+        settings = dict(DATA_DIR=root, DB_PATH=root / "smash.db", PUBLIC_DIR=root / "export/public/dev",
+                        PRIVATE_DIR=root / "export/private", BACKUP_DIR=root / "backups", LOG_DIR=root / "logs")
         paths = patch.multiple(server, **settings)
         paths.start()
         self.addCleanup(paths.stop)
-        enabled = patch.dict("os.environ", {"OBS_PYTHON": "/test/python"})
-        enabled.start()
-        self.addCleanup(enabled.stop)
+        environment = patch.dict("os.environ", dict(OBS_PYTHON="test", YOUTUBE_CREDENTIALS_FILE="test",
+                                 YOUTUBE_STREAM_ID="stream", READER="command", READER_CMD="test"))
+        environment.start()
+        self.addCleanup(environment.stop)
         server.init()
         self.conn = server.db()
         self.addCleanup(self.conn.close)
         self.active = False
         self.calls = []
-        output = patch.object(broadcast, "output", side_effect=self.output)
-        output.start()
-        self.addCleanup(output.stop)
+        self.events = {}
+        self.raw = copy.deepcopy(PLAY)
+        for owner, name, value in ((broadcast, "output", self.output), (broadcast, "youtube", self.youtube),
+                                   (broadcast.reader, "read_raw", lambda *a, **k: copy.deepcopy(self.raw))):
+            mocked = patch.object(owner, name, side_effect=value)
+            mocked.start()
+            self.addCleanup(mocked.stop)
 
-    def output(self, action):
-        self.calls.append(action)
+    def output(self, action, body=None):
+        self.calls.append(("obs", action))
         if action == "start":
             self.active = True
         if action == "stop":
             self.active = False
-        return {"active": self.active, "recording": False, "reconnecting": False}
+        data = {"active": self.active, "recording": False}
+        if action == "screenshot":
+            data["image"] = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+        return data
 
-    def command(self, action, video="demo_vid001", **extra):
-        return broadcast.command(self.conn, {"action": action, "youtube_id": video, **extra}, server.clean_tag)
+    def youtube(self, action, body):
+        self.calls.append(("youtube", action))
+        if action == "create":
+            video = "demo_vid%03d" % (len(self.events) + 1)
+            self.events[body["id"]] = video
+            return {"youtube_id": video}
+        if action == "find":
+            return {"youtube_id": self.events.get(body["id"])}
+        if action == "stream":
+            return {"server": "rtmps://example.test", "key": "secret-test-key"}
+        if action == "status":
+            return {"status": "live"}
+        if action == "finish":
+            return {"status": "complete"}
+        return {}
 
-    def prepare(self, video="demo_vid001"):
-        return self.command("prepare", video, p1="Cobalt", p2="Quill")
+    def challenge(self, token="request-0001", p1="Cobalt", p2="Quill"):
+        return broadcast.command(self.conn, dict(action="challenge", client_id=token, p1=p1, p2=p2), server.clean_tag)["broadcast"]
 
-    def test_retries_and_replay_are_preserved(self):
-        self.prepare()
-        self.command("start")
-        self.command("start")
-        self.assertTrue(self.active)
-        self.command("stop")
-        self.command("stop")
+    def command(self, action, challenge_id=None):
+        match = broadcast.current(self.conn)
+        return broadcast.command(self.conn, dict(action=action, challenge_id=challenge_id or match["id"]), server.clean_tag)
+
+    def tick(self, count=1):
+        for _ in range(count):
+            self.conn.execute("UPDATE challenges SET last_attempt=0")
+            self.conn.commit()
+            broadcast.tick(self.conn, server.add_game)
+
+    def live(self):
+        self.challenge()
+        self.tick(3)
+        self.assertEqual(broadcast.current(self.conn)["status"], "live")
+
+    def finish(self):
+        self.tick(3)  # several gameplay frames
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(3)  # matching stats twice, then stop and score
+
+    def test_idle_worker_leaves_obs_idle(self):
+        self.tick(3)
+        self.assertEqual(self.calls, [])
         self.assertFalse(self.active)
-        self.assertEqual(broadcast.current(self.conn)["status"], "ended")
-        body = dict(p1="Cobalt", p2="Quill", winner="Cobalt", stocks=2,
-                    client_id="result-1", youtube_id="demo_vid001")
-        result = server.add_game(self.conn, body)
-        self.assertEqual(result["result"]["youtube_id"], body["youtube_id"])
-        self.assertTrue(server.add_game(self.conn, body)["duplicate"])
-        state = server.build_state(self.conn)
-        self.assertEqual(state["games"][0]["youtube_id"], body["youtube_id"])
-        self.assertEqual(state["broadcast"]["status"], "ended")
-        with self.assertRaises(broadcast.BroadcastError):
-            self.prepare()
 
-    def test_old_phone_cannot_stop_next_match(self):
-        self.prepare()
-        self.command("stop")
-        self.prepare("demo_vid002")
-        self.command("start", "demo_vid002")
-        with self.assertRaises(broadcast.BroadcastError):
-            self.command("stop")
+    def test_challenge_starts_stream_and_scores_once(self):
+        match = self.challenge()
+        self.assertEqual(self.challenge()["id"], match["id"])
+        self.tick(3)
         self.assertTrue(self.active)
-        with self.assertRaises(broadcast.BroadcastError):
-            self.prepare("demo_vid003")
+        self.finish()
+        result = broadcast.current(self.conn)
+        self.assertEqual(result["status"], "ended")
+        self.assertFalse(self.active)
+        games = server.build_state(self.conn)["games"]
+        self.assertEqual(len(games), 1)
+        self.assertEqual(games[0]["youtube_id"], result["youtube_id"])
+        self.assertEqual((games[0]["winner"], games[0]["stocks"], games[0]["duration_s"]), ("Cobalt", 2, 150))
+        self.tick(5)
+        self.assertEqual(len(server.build_state(self.conn)["games"]), 1)
+        self.assertEqual(self.challenge()["id"], match["id"])
+        self.assertEqual(sum(call == ("youtube", "create") for call in self.calls), 1)
+        self.assertNotIn("secret-test-key", json.dumps(server.build_state(self.conn)))
 
-    def test_preparation_rejects_unrelated_obs_stream(self):
-        self.active = True
-        with self.assertRaises(broadcast.BroadcastError):
-            self.prepare()
-        self.assertIsNone(broadcast.current(self.conn))
-
-    def test_cancel_does_not_stop_manually_started_stream(self):
-        self.prepare()
-        self.active = True
-        self.command("stop")
-        self.assertTrue(self.active)
-        self.assertNotIn("stop", self.calls)
-
-    def test_unknown_start_outcome_can_be_stopped(self):
-        self.prepare()
-        with patch.object(broadcast, "output", side_effect=[
-                {"active": False}, broadcast.BroadcastError(503, "Connection lost")]):
+    def test_one_active_match_even_between_separate_connections(self):
+        self.challenge()
+        other = server.db()
+        try:
             with self.assertRaises(broadcast.BroadcastError):
-                self.command("start")
-        self.assertEqual(broadcast.current(self.conn)["status"], "error")
+                broadcast.command(other, dict(action="challenge", client_id="request-0002", p1="Comet", p2="Marble"), server.clean_tag)
+        finally:
+            other.close()
+        with self.assertRaises(broadcast.BroadcastError):
+            self.challenge("request-0003", p1="Quill", p2="Quill")
+
+    def test_old_page_cannot_stop_new_challenge(self):
+        first = self.challenge()
+        self.command("cancel")
+        self.tick()
+        self.challenge("request-0002")
+        with self.assertRaises(broadcast.BroadcastError):
+            self.command("stop", first["id"])
+
+    def test_cancel_does_not_stop_unrelated_obs_output(self):
         self.active = True
-        self.command("stop")
+        self.challenge()
+        self.tick()
+        self.command("cancel")
+        self.tick()
+        self.assertTrue(self.active)
+        self.assertNotIn(("obs", "stop"), self.calls)
+        self.assertEqual(broadcast.current(self.conn)["status"], "cancelled")
+
+    def test_previous_stats_and_victory_cannot_score_new_match(self):
+        self.live()
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(4)
+        self.raw = {"screen": "victory", "players": []}
+        self.tick(4)
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(4)
+        self.assertTrue(self.active)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 0)
+
+    def test_other_players_and_disagreeing_results_are_ignored(self):
+        self.live()
+        self.tick(3)
+        self.raw = copy.deepcopy(RESULT)
+        self.raw["players"][1]["tag"] = "Marble"
+        self.tick(3)
+        self.assertTrue(self.active)
+        self.raw = copy.deepcopy(RESULT)
+        self.tick()
+        self.raw["stocks_left"] = 1
+        self.tick()
+        self.assertTrue(self.active)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 0)
+
+    def test_partial_read_stops_stream_and_allows_manual_review(self):
+        self.live()
+        self.tick(3)
+        self.raw = copy.deepcopy(RESULT)
+        self.raw["players"][1]["kos"] = None
+        self.tick(3)
+        match = broadcast.current(self.conn)
         self.assertFalse(self.active)
+        self.assertEqual(match["status"], "needs_result")
+        body = dict(p1="Cobalt", p2="Quill", winner="Cobalt", stocks=2, challenge_id=match["id"])
+        out = server.add_game(self.conn, body)
+        self.assertEqual(broadcast.current(self.conn)["game_id"], out["game_id"])
+        self.assertTrue(server.add_game(self.conn, body)["duplicate"])
+        self.challenge("request-0002")
+
+    def test_reader_failure_is_visible_and_manual_finish_still_works(self):
+        self.live()
+        self.raw = {"screen": "error", "players": [], "missing": ["reader"]}
+        self.tick()
+        self.assertIn("reader", broadcast.current(self.conn)["error"])
+        self.command("stop")
+        self.tick()
+        self.assertFalse(self.active)
+        self.assertEqual(broadcast.current(self.conn)["status"], "needs_result")
+
+    def test_lost_youtube_create_reply_is_recovered_without_duplicate(self):
+        self.challenge()
+        real = self.youtube
+        def lost_reply(action, body):
+            result = real(action, body)
+            if action == "create":
+                raise broadcast.BroadcastError(503, "Connection lost")
+            return result
+        with patch.object(broadcast, "youtube", side_effect=lost_reply):
+            self.tick()
+        self.tick()
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(broadcast.current(self.conn)["status"], "starting")
+
+    def test_unconfirmed_creation_never_blindly_creates_again(self):
+        self.challenge()
+        real = self.youtube
+        def lost_create(action, body):
+            if action == "create":
+                raise broadcast.BroadcastError(503, "Connection lost")
+            return real(action, body)
+        with patch.object(broadcast, "youtube", side_effect=lost_create):
+            self.tick()
+        self.tick(3)
+        self.assertEqual(len(self.events), 0)
+        self.assertIn("confirm", broadcast.current(self.conn)["error"])
+
+    def test_failed_obs_start_is_retried_on_same_event(self):
+        self.challenge()
+        self.tick()
+        with patch.object(broadcast, "output", side_effect=broadcast.BroadcastError(503, "Disconnected")):
+            self.tick()
+        self.tick(2)
+        self.assertTrue(self.active)
+        self.assertEqual(len(self.events), 1)
+
+    def test_rejected_event_creation_can_be_retried_after_setup_is_fixed(self):
+        self.challenge()
+        real = self.youtube
+        def reject_create(action, body):
+            if action == "create":
+                raise broadcast.BroadcastError(503, "YouTube rejected the request", rejected=True)
+            return real(action, body)
+        with patch.object(broadcast, "youtube", side_effect=reject_create):
+            self.tick()
+        self.assertEqual(broadcast.latest(self.conn)["creation_attempted"], 0)
+        self.tick()
+        self.assertEqual(len(self.events), 1)
+        self.assertEqual(broadcast.current(self.conn)["status"], "starting")
+
+    def test_result_commit_recovers_after_lost_final_status(self):
+        self.live()
+        self.tick(3)
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(2)
+        real = server.add_game
+        def lost_after_save(conn, body, **kw):
+            real(conn, body, **kw)
+            raise broadcast.BroadcastError(503, "Reply lost")
+        broadcast.tick(self.conn, lost_after_save)  # throttled until next scheduled tick
+        self.conn.execute("UPDATE challenges SET last_attempt=0")
+        self.conn.commit()
+        broadcast.tick(self.conn, lost_after_save)
+        self.tick(2)
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 1)
         self.assertEqual(broadcast.current(self.conn)["status"], "ended")
 
-    def test_old_database_and_plain_result(self):
-        # Model the schema deployed before the YouTube field existed.
-        self.conn.execute("DROP TABLE games")
-        self.conn.executescript(server.SCHEMA.replace(", youtube_id TEXT", ""))
+    def test_old_database_and_plain_results(self):
+        self.conn.executescript("DROP TABLE games;" + server.SCHEMA.replace(", youtube_id TEXT", ""))
         self.conn.commit()
         server.init()
         server.init()
-        result = server.add_game(self.conn, dict(p1="Cobalt", p2="Quill", winner="Quill", stocks=1))
-        self.assertIsNone(result["result"]["youtube_id"])
-        server.export()
-        state = json.loads((server.PUBLIC_DIR / "state.json").read_text())
-        self.assertIsNone(state["games"][0]["youtube_id"])
+        out = server.add_game(self.conn, dict(p1="Cobalt", p2="Quill", winner="Quill", stocks=1))
+        self.assertIsNone(out["result"]["youtube_id"])
 
-    def test_broadcast_http_requires_house_code(self):
+    def test_http_challenge_requires_house_code(self):
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
         thread.start()
         try:
             url = "http://127.0.0.1:%d/broadcast" % httpd.server_port
-            body = json.dumps(dict(action="prepare", youtube_id="demo_vid001",
-                                   p1="Cobalt", p2="Quill")).encode()
+            data = json.dumps(dict(action="challenge", client_id="request-0001", p1="Cobalt", p2="Quill")).encode()
             with patch.object(server, "CODE_HASH", hashlib.sha256(b"test").hexdigest()):
                 with self.assertRaises(HTTPError) as error:
-                    urlopen(Request(url, data=body), timeout=3)
+                    urlopen(Request(url, data=data), timeout=3)
                 self.assertEqual(error.exception.code, 401)
                 error.exception.close()
                 self.assertIsNone(broadcast.current(self.conn))
                 headers = {"X-House-Code": "test", "Content-Type": "application/json"}
-                with urlopen(Request(url, data=body, headers=headers), timeout=3) as response:
-                    self.assertEqual(json.load(response)["broadcast"]["status"], "prepared")
+                with urlopen(Request(url, data=data, headers=headers), timeout=3) as response:
+                    self.assertEqual(json.load(response)["broadcast"]["status"], "creating")
                 published = json.loads((server.PUBLIC_DIR / "state.json").read_text())
-                self.assertEqual(published["broadcast"]["youtube_id"], "demo_vid001")
                 self.assertNotIn("password", json.dumps(published).lower())
         finally:
             httpd.shutdown()

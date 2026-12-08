@@ -9,7 +9,7 @@ and checking the house passcode. Optional stream controls call a local OBS helpe
   POST /games    one game record in, an acknowledgement (with that game's result) out.
   POST /resolve  one game id and an action in (dispute, propose, approve, reject), an
                  acknowledgement out.
-  POST /broadcast prepare, check, start or finish one optional OBS broadcast.
+  POST /broadcast create, check, finish, cancel or retry one house challenge.
   GET  /health   liveness only.
 
 Nobody reads a board from this server. After every change it writes the boards as JSON
@@ -428,10 +428,23 @@ def find_duplicate(conn, p1, p2, winner, at, fp):
     return ("ask", ask) if ask else None
 
 
-def add_game(conn, body):
+def add_game(conn, body, verified_challenge=False):
+    body = dict(body)
+    challenge = None
+    if body.get("challenge_id"):
+        row = conn.execute("SELECT * FROM challenges WHERE id=?", (body["challenge_id"],)).fetchone()
+        if not row:
+            raise ApiError(400, "That challenge could not be found.")
+        challenge = dict(row)
+        if not verified_challenge and challenge["status"] not in ("needs_result", "ended"):
+            raise ApiError(409, "Finish the stream before logging this challenge.")
+        body["youtube_id"] = challenge["youtube_id"]
+        body["client_id"] = "challenge-" + challenge["id"]
     p1_tag, p2_tag = clean_tag(body.get("p1")), clean_tag(body.get("p2"))
     if p1_tag.lower() == p2_tag.lower():
         raise ApiError(400, "A game needs two different players.")
+    if challenge and {p1_tag.lower(), p2_tag.lower()} != {challenge["p1"].lower(), challenge["p2"].lower()}:
+        raise ApiError(400, "The players must match this challenge.")
     winner_tag = clean_tag(body.get("winner"))
     if winner_tag.lower() not in (p1_tag.lower(), p2_tag.lower()):
         raise ApiError(400, "The winner must be one of the two players.")
@@ -462,11 +475,13 @@ def add_game(conn, body):
     if client_id:
         dup = conn.execute("SELECT id FROM games WHERE client_id=?", (client_id,)).fetchone()
         if dup:
+            if challenge:
+                broadcast.save(conn, challenge, status="ended", game_id=dup["id"], error=None)
             return {"game_id": dup["id"], "duplicate": True}
 
     players_before, games_before = load(conn)
     known = {t.lower(): i for i, t in players_before.items()}
-    if p1_tag.lower() in known and p2_tag.lower() in known:
+    if not challenge and p1_tag.lower() in known and p2_tag.lower() in known:
         k1, k2 = known[p1_tag.lower()], known[p2_tag.lower()]
         found = find_duplicate(conn, k1, k2, k1 if winner_tag.lower() == p1_tag.lower() else k2, at,
                                fingerprint((p1_tag, p2_tag), duration, stats))
@@ -489,6 +504,8 @@ def add_game(conn, body):
         (iso(at), p1, p2, winner, stocks, duration, chars[0], chars[1], *stats[0], *stats[1],
          (str(body.get("logged_by") or "").strip()[:20] or None), client_id, iso(now), youtube_id)).lastrowid
     conn.commit()
+    if challenge:
+        broadcast.save(conn, challenge, status="ended", game_id=gid, error=None)
 
     players, games = load(conn)
     rp = rating.replay(games, roster_ids(players))
@@ -791,6 +808,9 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if bucket == "broadcast":
                         out = broadcast.command(conn, body, clean_tag)
+                        if (out.get("broadcast") or {}).get("game_id"):
+                            gid = out["broadcast"]["game_id"]
+                            out["result"] = next((game for game in build_state(conn)["games"] if game["id"] == gid), None)
                     else:
                         out = add_game(conn, body) if bucket == "games" else resolve(conn, body)
                 except broadcast.BroadcastError:
@@ -807,6 +827,28 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             print("error:", repr(e), file=sys.stderr)
             self.send(500, {"error": "Something went wrong on the server."})
+
+
+
+def watch_challenges(stop):
+    while not stop.is_set():
+        with write_lock:
+            conn = db()
+            changed = False
+            try:
+                changed = broadcast.tick(conn, add_game)
+            except Exception:
+                conn.rollback()
+                match = broadcast.latest(conn)
+                if match:
+                    broadcast.save(conn, match, error="The match watcher needs attention on the Mac mini.")
+                    changed = True
+                print("challenge watcher failed; check local OBS, YouTube, and reader settings", file=sys.stderr)
+            finally:
+                conn.close()
+            if changed:
+                export()
+        stop.wait(2)
 
 
 def main():
@@ -829,7 +871,18 @@ def main():
     server = ThreadingHTTPServer((BIND, PORT), Handler)
     print(f"Smash board on http://{BIND}:{PORT}  data in {DATA_DIR}  reader {os.environ.get('READER', 'none')}"
           f"  launch roster {len(LAUNCH_ROSTER) or 'none'}", file=sys.stderr)
-    server.serve_forever()
+    stop = threading.Event()
+    worker = None
+    if broadcast.enabled():
+        worker = threading.Thread(target=watch_challenges, args=(stop,), daemon=True)
+        worker.start()
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        server.server_close()
+        if worker:
+            worker.join(timeout=30)
 
 
 if __name__ == "__main__":
