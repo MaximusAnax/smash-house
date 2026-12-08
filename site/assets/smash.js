@@ -593,6 +593,49 @@
     }
   }
 
+  // The "Out at" time is picked on two wheels, minutes and seconds, dragged like the iOS time
+  // picker. A typed m:ss needed a colon, which the phone's number pad does not have. The first
+  // stop on the minutes wheel is "–", meaning no time was given.
+  const WHEEL_ROW = 48;   // px; must match .wheel > div in smash.css
+  function wheelParts(length) {
+    const m = String(length || "").trim().match(/^(\d{1,2}):([0-5]\d)$/);
+    return m ? { min: +m[1], sec: +m[2] } : null;
+  }
+  function wheelsHtml(length) {
+    const at = wheelParts(length);
+    const minutes = ["–"].concat(Array.from({ length: Math.max(20, at ? at.min + 1 : 0) }, (_, i) => String(i)));
+    const seconds = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, "0"));
+    const wheel = (id, name, rows) => `<div class="wheel" id="${id}" tabindex="0" role="spinbutton" aria-label="${name}">${rows.map((r) => `<div>${r}</div>`).join("")}</div>`;
+    return `<div class="wheels" role="group" aria-labelledby="lenlab">${wheel("wm", "Minutes", minutes)}<span class="colon" aria-hidden="true">:</span>${wheel("ws", "Seconds", seconds)}</div>`;
+  }
+  function wheelIndex(w) { return Math.max(0, Math.min(w.children.length - 1, Math.round(w.scrollTop / WHEEL_ROW))); }
+  function wheelsValue() {
+    const wm = document.getElementById("wm"), ws = document.getElementById("ws");
+    if (!wm || !ws) return draft ? draft.length : "";
+    const m = wheelIndex(wm);
+    return m === 0 ? "" : (m - 1) + ":" + String(wheelIndex(ws)).padStart(2, "0");
+  }
+  function wheelsStart(length) {
+    const at = wheelParts(length);
+    [["wm", at ? at.min + 1 : 0], ["ws", at ? at.sec : 0]].forEach(([id, start]) => {
+      const w = document.getElementById(id);
+      const mark = () => {
+        const i = wheelIndex(w);
+        Array.from(w.children).forEach((c, n) => c.classList.toggle("on", n === i));
+        w.setAttribute("aria-valuetext", w.children[i].textContent);
+        w.parentNode.classList.toggle("unset", wheelIndex(document.getElementById("wm")) === 0);
+      };
+      const go = (i, smooth) => w.scrollTo({ top: i * WHEEL_ROW, behavior: smooth ? "smooth" : "auto" });
+      go(start, false); mark();
+      w.addEventListener("scroll", mark, { passive: true });
+      w.addEventListener("click", (ev) => { const n = Array.from(w.children).indexOf(ev.target); if (n >= 0) go(n, true); });
+      w.addEventListener("keydown", (ev) => {
+        const step = { ArrowUp: -1, ArrowDown: 1 }[ev.key];
+        if (step) { ev.preventDefault(); go(wheelIndex(w) + step, false); }
+      });
+    });
+  }
+
   function renderLog() {
     if (needCode()) return;
     if (!draft) return renderLogStart();
@@ -614,8 +657,9 @@
           aria-pressed="${!!t.trim() && same(t, d.winner)}">${esc(t.trim() || "Player " + (i + 1))}</button>`).join("")}</div>
         <label>Winner's stocks left</label>
         <div class="pick stocks">${[1, 2, 3].map((n) => `<button type="button" data-stocks="${n}" aria-pressed="${d.stocks === n}">${n}</button>`).join("")}</div>
-        <label for="len">Loser's "Out at" time (m:ss), if you have it</label>
-        <input id="len" type="text" inputmode="numeric" placeholder="2:45" value="${esc(d.length)}" />
+        <label id="lenlab">Loser's "Out at" time, if you have it</label>
+        ${wheelsHtml(d.length)}
+        <p class="muted small">Drag each number. Leave the minutes on – if you don't have the time.</p>
         ${both ? stakesHtml(d.p1.trim(), d.p2.trim()) : ""}
         <p class="muted small" style="margin-top:14px">The game counts as soon as you submit. The player who lost has ${state.config.dispute_hours} hours to dispute it.</p>
         <p class="error" role="alert" id="err"></p>
@@ -625,8 +669,9 @@
       </form>`;
     const read = () => {
       d.p1 = document.getElementById("p1").value; d.p2 = document.getElementById("p2").value;
-      d.length = document.getElementById("len").value;
+      d.length = wheelsValue();
     };
+    wheelsStart(d.length);
     ["p1", "p2"].forEach((id) => document.getElementById(id).addEventListener("change", () => { read(); renderLog(); }));
     app.querySelectorAll("[data-winner]").forEach((b) => b.addEventListener("click", () => {
       read(); d.winner = [d.p1, d.p2][+b.dataset.winner].trim(); renderLog();
@@ -649,7 +694,7 @@
     let duration = null;
     if (d.length.trim()) {
       const m = d.length.trim().match(/^(\d{1,2}):([0-5]\d)$/);
-      if (!m) return fail("Write the time as minutes:seconds, like 2:45, or leave it empty.");
+      if (!m) return fail("Set the time on the two wheels, or leave the minutes on – for no time.");
       duration = +m[1] * 60 + +m[2] || null;
     }
     if (!d.body) {

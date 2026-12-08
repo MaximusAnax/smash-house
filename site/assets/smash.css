@@ -276,6 +276,20 @@ input[type="text"], input[type="password"] {
   font-family: var(--f-serif); font-size: 22px;
 }
 input::placeholder { color: var(--muted); opacity: .7; }
+
+/* The "Out at" time: two wheels, dragged. Each shows three rows with the chosen one in the middle band. */
+.wheels { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; border: var(--line); background: var(--surface); }
+.wheels::before { content: ""; position: absolute; left: 0; right: 0; top: 48px; height: 48px; background: var(--sunken);
+  border-top: var(--line); border-bottom: var(--line); pointer-events: none; }
+.wheel { position: relative; flex: 0 0 96px; height: 144px; overflow-y: scroll; scroll-snap-type: y mandatory; overscroll-behavior: contain;
+  padding: 48px 0; scrollbar-width: none; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+.wheel::-webkit-scrollbar { display: none; }
+.wheel > div { height: 48px; scroll-snap-align: center; display: grid; place-items: center; cursor: pointer;
+  font-family: var(--f-display); font-size: 26px; line-height: 1; color: var(--muted); opacity: .55; font-variant-numeric: tabular-nums; }
+.wheel > div.on { color: var(--ink); opacity: 1; font-size: 32px; }
+.wheel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wheels .colon { position: relative; font-family: var(--f-display); font-size: 30px; line-height: 1; }
+.wheels.unset #ws, .wheels.unset .colon { opacity: .35; }
 input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pick { display: flex; border: var(--line); }
 .pick button {
