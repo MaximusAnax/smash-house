@@ -53,7 +53,7 @@ Run them before you send anything that touches `server/`. If you change a rule, 
 
 1. Make a branch. Do not commit to `main`; it is protected and will refuse the push.
 2. Push the branch and open a pull request. Say what changed and how you checked it. A screenshot helps for anything visible.
-3. I review and merge it. A merged page change is live a minute or two later.
+3. One of the approvers (listed in `.github/CODEOWNERS`) reviews and merges it. Nobody can approve their own pull request. A merged page change is live a minute or two later.
 
 Changes under `server/` are not live when they merge. The server runs on a computer in my room, and it only picks up new code when I install it, so those can take longer.
 
