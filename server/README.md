@@ -243,6 +243,14 @@ The host is set up and a real publish has passed end to end:
 
 ## Settings
 
+Optional challenge push notifications use the house-code-protected
+`POST /notifications` endpoint to subscribe/unsubscribe this browser. The public
+board config exposes `push.enabled` and `push.public_key` only. Endpoints and
+encryption keys stay in SQLite, with a 100-device cap and a separate delivery
+worker. Accepted push endpoints are the standard Apple, Google, Mozilla, and
+Windows services; arbitrary hosts and non-HTTPS URLs are rejected. Setup and
+device testing are in [tools/README.md](../tools/README.md#challenge-alerts-and-chat).
+
 Copy `.env.example` to `.env`. Each setting is explained there.
 
 ## Data

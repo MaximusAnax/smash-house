@@ -1,0 +1,10 @@
+{
+  "id": "./",
+  "name": "Smash House",
+  "short_name": "Smash House",
+  "display": "standalone",
+  "scope": "./",
+  "background_color": "#f4ecdc",
+  "theme_color": "#0a3a3a",
+  "icons": [{"src": "assets/icon-180.png", "sizes": "180x180", "type": "image/png"}]
+}

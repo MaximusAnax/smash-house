@@ -10,6 +10,7 @@ and checking the house passcode. Optional stream controls call a local OBS helpe
   POST /resolve  one game id and an action in (dispute, propose, approve, reject), an
                  acknowledgement out.
   POST /broadcast create, check, finish, cancel or retry one house challenge.
+  POST /notifications subscribe/unsubscribe this browser to challenge push alerts.
   GET  /health   liveness only.
 
 Nobody reads a board from this server. After every change it writes the boards as JSON
@@ -36,6 +37,7 @@ from zoneinfo import ZoneInfo
 
 import rating
 import broadcast
+import notifications
 import reader
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +86,7 @@ TAG_RE = re.compile(r"^[^\x00-\x1f]{1,20}$")
 # (requests per caller, seconds, requests overall) for each endpoint.
 # A real scan sends about 1.3 frames a second for up to 45 seconds, so /read allows a steady stream.
 LIMITS = {"broadcast": (300, 600, 1000), "read": (120, 60, 300), "games": (20, 600, 100), "resolve": (20, 600, 100), "badcode": (10, 600, 50)}
+LIMITS["notifications"] = (30, 60, 100)
 # One line of text per frame read and per game submitted, for tuning the reader. Never an image.
 SCAN_LOG = os.environ.get("SCAN_LOG", "1") != "0"
 
@@ -148,7 +151,7 @@ def init():
                     (PRIVATE_DIR, 0o700), (BACKUP_DIR, 0o700), (LOG_DIR, 0o700)):
         d.chmod(mode)
     conn = db()
-    conn.executescript(SCHEMA + broadcast.SCHEMA)
+    conn.executescript(SCHEMA + broadcast.SCHEMA + notifications.SCHEMA)
     if "youtube_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(games)")}:
         conn.execute("ALTER TABLE games ADD COLUMN youtube_id TEXT")
     conn.commit()
@@ -347,7 +350,8 @@ def build_state(conn, now=None):
                    "bottom_rank_base": rating.BOTTOM_RANK_BASE, "demote_buffer": rating.DEMOTE_BUFFER,
                    "rank_steps": rating.RANK_STEPS, "place_games": rating.PLACE_GAMES,
                    "place_opponents": rating.PLACE_OPPONENTS, "dispute_hours": DISPUTE_HOURS,
-                   "scan": reader.enabled(), "stream_controls": broadcast.enabled()},
+                   "scan": reader.enabled(), "stream_controls": broadcast.enabled(),
+                   "push": notifications.public_config()},
         "broadcast": broadcast.current(conn),
         "launch": launch,
         "players": sorted([player_row(k) for k in players],
@@ -759,7 +763,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.partition("?")[0]
-        bucket = {"/read": "read", "/games": "games", "/resolve": "resolve", "/broadcast": "broadcast"}.get(path)
+        bucket = {"/read": "read", "/games": "games", "/resolve": "resolve", "/broadcast": "broadcast",
+                  "/notifications": "notifications"}.get(path)
         try:
             if not bucket:
                 raise ApiError(404, "Not found.")
@@ -773,7 +778,7 @@ class Handler(BaseHTTPRequestHandler):
             if not allow(bucket, who):
                 raise ApiError(429, "Too many requests. Wait a minute and try again.")
             n = int(self.headers.get("Content-Length") or 0)
-            if n > MAX_BODY:
+            if n < 0 or n > (16384 if bucket == "notifications" else MAX_BODY):
                 raise ApiError(413, "That is too large.")
             try:
                 body = json.loads(self.rfile.read(n) or b"{}")
@@ -808,9 +813,12 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     if bucket == "broadcast":
                         out = broadcast.command(conn, body, clean_tag)
+                        notifications.observe(conn, out.get("broadcast"))
                         if (out.get("broadcast") or {}).get("game_id"):
                             gid = out["broadcast"]["game_id"]
                             out["result"] = next((game for game in build_state(conn)["games"] if game["id"] == gid), None)
+                    elif bucket == "notifications":
+                        out = notifications.command(conn, body)
                     else:
                         out = add_game(conn, body) if bucket == "games" else resolve(conn, body)
                 except broadcast.BroadcastError:
@@ -822,7 +830,7 @@ class Handler(BaseHTTPRequestHandler):
             if bucket == "games":
                 scan_log(game_log_entry(body, out))
             self.send(200, {"ok": True, **out})
-        except (ApiError, broadcast.BroadcastError) as e:
+        except (ApiError, broadcast.BroadcastError, notifications.NotificationError) as e:
             self.send(e.status, {"error": e.message, **getattr(e, "extra", {})})
         except Exception as e:
             print("error:", repr(e), file=sys.stderr)
@@ -837,6 +845,7 @@ def watch_challenges(stop):
             changed = False
             try:
                 changed = broadcast.tick(conn, add_game)
+                notifications.observe(conn, broadcast.current(conn))
             except Exception:
                 conn.rollback()
                 match = broadcast.latest(conn)
@@ -872,6 +881,8 @@ def main():
     print(f"Smash board on http://{BIND}:{PORT}  data in {DATA_DIR}  reader {os.environ.get('READER', 'none')}"
           f"  launch roster {len(LAUNCH_ROSTER) or 'none'}", file=sys.stderr)
     stop = threading.Event()
+    if notifications.public_config()["enabled"]:
+        threading.Thread(target=notifications.watch, args=(stop, DB_PATH), daemon=True).start()
     worker = None
     if broadcast.enabled():
         worker = threading.Thread(target=watch_challenges, args=(stop,), daemon=True)

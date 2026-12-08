@@ -1,5 +1,88 @@
 # OBS and YouTube setup
 
+## Challenge alerts and chat
+
+The page shows a Watch banner across all sections while a challenge is starting
+or live. Open pages refresh its status about every ten seconds while visible;
+the normal board publishing delay still applies. No permission is needed for
+this in-app banner. Offline copies are labeled as the last known match.
+
+House stream embeds the current event's YouTube live chat on desktop. YouTube
+does not support chat embeds on mobile web, so phones show an Open YouTube chat
+link for that same match. Enable live chat in the channel's broadcast defaults
+if it was disabled. Replays keep the video player, without a live chat iframe.
+See [YouTube's chat embed requirements](https://support.google.com/youtube/answer/2524549?hl=en).
+
+Push alerts also work when the site is closed, after each device opts in. They
+need one additional setup on the mini, as the macOS account running the board.
+The push helper needs Python 3.10 or newer (the board itself still supports 3.9).
+Check the helper environment's version first; if older, create a separate venv
+with a newer Python, install the push requirements there, run setup with that
+interpreter, and set `PUSH_PYTHON` to its absolute `bin/python` path.
+
+```sh
+cd "INSERT_REPO_FOLDER_PATH"
+~/.local/share/smash-house/obs-venv/bin/python --version
+~/.local/share/smash-house/obs-venv/bin/python -m pip install -r tools/requirements-push.txt
+~/.local/share/smash-house/obs-venv/bin/python tools/push_setup.py \
+  --subject "mailto:INSERT_CONTACT_EMAIL"
+```
+
+The contact email is the VAPID contact for push services; it need not be the
+Google/YouTube account. No new Google Cloud API, paid notification service, or
+Apple Developer membership is required. The helper creates/reuses a private
+signing key outside the repository with owner-only permissions and prints:
+
+```dotenv
+PUSH_PRIVATE_KEY_FILE=INSERT_PRINTED_PATH
+PUSH_PUBLIC_KEY=INSERT_PRINTED_PUBLIC_KEY
+PUSH_SUBJECT=mailto:INSERT_CONTACT_EMAIL
+```
+
+Add these three values to the existing `server/.env` or service environment,
+preserving all OBS/YouTube/reader settings. `OBS_PYTHON` is reused for push; set
+`PUSH_PYTHON` only if using a separate helper environment. Restart the existing
+board service and let its public export publish. Deploy the frontend too.
+
+Each housemate opens the bell button → Challenge alerts → Enable push alerts
+and approves the browser/device permission. The house code is required to
+register a device. On iPhone/iPad, add the board through its existing Add to
+Home Screen flow, open that icon, then enable alerts there (iOS/iPadOS 16.4+).
+The manifest omits `start_url`, preserving the invite-bearing document URL at
+installation; the existing invite recovery screen still works if storage is
+lost. Test installation and push on the actual phone before rollout.
+
+Two event types are sent: challenge created and YouTube confirmed live. A live
+alert replaces the starting alert for the same challenge on supporting devices.
+Tap an alert to open House stream. Turn alerts off from the same bell screen;
+the browser subscription is disabled even if the mini is offline. If server
+cleanup could not run, an expired-subscription response removes the old record.
+
+Subscriptions and their keys remain in the private SQLite database. Only the
+public VAPID key and availability are exported to the page. Delivery uses a
+separate worker, so push network failures do not hold the OBS/result lock.
+Pending alerts expire after three minutes; finished/cancelled matches and
+superseded starting alerts are skipped. Temporary failures retry up to three
+times. Delivery is best effort, and an uncertain network response can result in
+the same tagged alert being sent again. Browser/OS settings, Focus modes, and
+connectivity affect when it appears. Do not rotate the VAPID key casually:
+existing devices must disable/re-enable alerts after a key change.
+
+Test with two opted-in devices: start a challenge on one; check the other's
+starting and live alerts, tap to open the match, then disable alerts and confirm
+the next challenge does not notify that device. No real house pushes are sent
+by the automated tests.
+
+Developer checks: run `python3 -m unittest discover -s server`,
+`node --test tools/test_service_worker.cjs`, and the optional crypto checks with
+the push environment's Python using `-m unittest discover -s server -p test_push_helpers.py`.
+The crypto checks intercept HTTP and verify encryption, key reuse, private-file
+permissions, and expired-device handling without sending any notifications.
+
+References: [Apple Web Push](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers),
+[manifest launch URL fallback](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Manifest/Reference/start_url),
+[pywebpush](https://github.com/web-push-libs/pywebpush).
+
 Run the setup on the Mac mini that runs OBS and the board server. Use Python 3.9
 or newer. From the repository folder, create the optional helper environment:
 
