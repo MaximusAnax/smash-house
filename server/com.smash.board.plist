@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.smash.board</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <!-- Edit: full path to server.py, in the account set aside for public tools -->
+    <string>/Users/ACCOUNT/server/server.py</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <!-- Edit: where the server's log should go -->
+  <key>StandardErrorPath</key><string>/Users/ACCOUNT/server/data/server.log</string>
+</dict>
+</plist>

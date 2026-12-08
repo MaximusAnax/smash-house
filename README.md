@@ -1,0 +1,25 @@
+# Smash House
+
+A leaderboard for 1v1 Super Smash Bros. Ultimate games in our house. You scan the results screen with your phone, the game is logged, and everyone's rating, league and rank update.
+
+The board is at [smash.abaziz.org](https://smash.abaziz.org/). It only shows anything if you have the invite link.
+
+## How it fits together
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| The page | `site/` | Three plain files, no build step. Published to smash.abaziz.org by GitHub Pages whenever `main` changes. |
+| The server | `server/` | Python, standard library only. Stores every game, works out ratings and leagues, reads results screens, and writes the boards as a file. Runs on one computer and is installed by hand. |
+| The boards | not in this repository | The file the server writes, copied to storage at an address that contains a long random key. The page reads it from there. |
+
+Ratings are never stored. They are worked out again from the full list of games every time, so a rule change or a corrected game updates everything.
+
+The rules, the leagues and every setting are written up in [`server/README.md`](server/README.md).
+
+## Working on it
+
+[`CONTRIBUTING.md`](CONTRIBUTING.md) covers running it on your own computer with made-up data, running the tests, sending a change, and what must stay out of the repository.
+
+## Licence
+
+MIT. See [`LICENSE`](LICENSE).

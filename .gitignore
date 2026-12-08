@@ -1,0 +1,8 @@
+.DS_Store
+.env
+__pycache__/
+# Local boards and logs never go in the repository.
+server/data/
+server/data-dev/
+# The compiled text-recognition helper is built on the machine that runs it.
+server/reader_ocr/ocr

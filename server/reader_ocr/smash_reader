@@ -1,0 +1,5 @@
+#!/bin/sh
+# Score reader as one command: image bytes on stdin, one JSON object on stdout. Writes nothing to disk.
+# Output: {"screen", "players":[{tag, character, place, kos, falls, sds, out_at}], "missing", "notes", "stocks_left"}
+here="$(cd "$(dirname "$0")" && pwd)"
+exec /usr/bin/python3 "$here/read_screen.py" --image --players
