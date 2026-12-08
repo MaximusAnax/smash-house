@@ -1,8 +1,8 @@
 /* Smash House Board.
    Reading: the boards are a JSON file on the static host; the page never asks the Mac mini
    for a board, so it works whether or not the mini is up.
-   Writing: three small calls to the mini (read a camera frame, submit a game, dispute or
-   settle a game), each needing the house code. Games logged while the mini is unreachable
+   Writing: calls to the mini read a camera frame, submit or settle a game, and control
+   an optional match broadcast. Each needs the house code. Games logged while the mini is unreachable
    wait on this phone and are sent later. No image is kept anywhere. */
 (() => {
   const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
@@ -56,6 +56,8 @@
   let lastResult = null;   // what the "done" screen shows
   let boardKind = "current";
   let boardPrev = false;
+  let streamTimer = null;
+  let streamBusy = false;
   let camera = null;       // the live camera stream while scanning
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -211,6 +213,7 @@
   // ---------- chrome ----------
 
   function chrome(tab) {
+    clearTimeout(streamTimer);
     stopCamera();
     const queued = store.get("queue", []).length;
     const parts = [];
@@ -234,7 +237,7 @@
     if (store.get("code", "")) return false;
     chrome("");
     app.innerHTML = `<h1>House code</h1>
-      <p class="lede">Needed to log or change a game. Ask anyone who plays at the house.</p>
+      <p class="lede">Needed to log a result or control a broadcast. Ask anyone who plays at the house.</p>
       <form id="gate"><label for="code">Code</label>
       <input id="code" type="password" autocomplete="off" required />
       <p class="error" role="alert">${esc(msg || "")}</p>
@@ -353,7 +356,8 @@
       month: "Everyone starts level each month. Only this month's games count.",
       alltime: "Ongoing rating from every game since placement.",
     }[boardKind];
-    app.innerHTML = `${installCardHtml()}
+    app.innerHTML = `${state.config.stream_controls || state.broadcast ? '<p><a class="btn" href="#/stream">House stream</a></p>' : ""}
+      ${installCardHtml()}
       <div class="seg" role="group" aria-label="Board">${Object.keys(names).map((k) =>
         `<button type="button" data-kind="${k}" aria-pressed="${k === boardKind}">${names[k]}</button>`).join("")}</div>
       ${state.launch && state.launch.active && !period ? "" : `<div class="sub"><strong>${esc(b.label)}</strong>
@@ -369,6 +373,122 @@
     }));
     const prev = document.getElementById("prev");
     if (prev) prev.addEventListener("click", () => { boardPrev = !boardPrev; renderBoard(); });
+  }
+
+  function youtubeIdFromLink(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:") return null;
+      let id = null;
+      if (url.hostname === "youtu.be") id = url.pathname.slice(1);
+      else if (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)) {
+        if (url.pathname === "/watch") id = url.searchParams.get("v");
+        else id = url.pathname.match(/^\/live\/([A-Za-z0-9_-]{11})\/?$/)?.[1];
+      }
+      return /^[A-Za-z0-9_-]{11}$/.test(id || "") ? id : null;
+    } catch { return null; }
+  }
+
+  function renderStream(manage) {
+    if (manage && needCode()) return;
+    chrome("board");
+    const match = state.broadcast;
+    const active = match && match.status !== "ended";
+    const labels = { prepared: "Ready to broadcast", sending: "Sending video",
+      stopping: "Finishing broadcast", ended: "Broadcast ended", error: "Check the stream" };
+    const valid = match && /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id);
+    app.innerHTML = `<h1>House stream</h1>
+      ${match ? `<h2>${esc(match.p1)} vs. ${esc(match.p2)}</h2><p role="status">${labels[match.status] || "Preparing"}</p>` : "<p>There is no broadcast yet.</p>"}
+      ${valid ? `<iframe title="House match" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
+        src="https://www.youtube-nocookie.com/embed/${match.youtube_id}"></iframe>
+        <p><a href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p>` : ""}
+      ${match && match.status === "ended" ? '<p class="muted">YouTube may take a little time to prepare the replay.</p>' : ""}
+      ${manage ? `
+        ${match && match.error ? `<p class="error">${esc(match.error)}</p>` : ""}
+        <p class="error" role="alert" id="stream-error"></p>
+        ${active ? `
+          ${["prepared", "error"].includes(match.status) ? `<button class="btn go" data-stream="start">${match.status === "error" ? "Retry Go live" : "Go live"}</button>` : ""}
+          <button class="btn" data-stream="stop">${match.status === "prepared" ? "Cancel broadcast" : "Finish match"}</button>`
+          : `<form id="prepare-stream">
+            <label for="stream-p1">Player 1 tag</label>
+            <input id="stream-p1" list="stream-tags" maxlength="20" value="${esc(me())}" required />
+            <label for="stream-p2">Player 2 tag</label>
+            <input id="stream-p2" list="stream-tags" maxlength="20" required />
+            <datalist id="stream-tags">${state.players.map((p) => `<option value="${esc(p.tag)}">`).join("")}</datalist>
+            <label for="stream-link">New YouTube live event link</label>
+            <input id="stream-link" type="url" required />
+            <p class="muted small">Prepare a fresh unlisted event with automatic start and stop enabled. Select that event in OBS before going live.</p>
+            <button class="btn go" type="submit">Prepare broadcast</button>
+          </form>`}
+        ${match && match.status === "ended" ? '<p><button class="btn" id="stream-result">Log this result</button></p>' : ""}`
+        : state.config.stream_controls ? '<p><a class="btn" href="#/stream/manage">Manage broadcast</a></p>' : ""}
+      <p><a href="#/">Back to the board</a></p>`;
+    app.querySelectorAll("[data-stream]").forEach((button) => {
+      button.addEventListener("click", () => streamCommand(button.dataset.stream));
+    });
+    const form = document.getElementById("prepare-stream");
+    if (form) form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const id = youtubeIdFromLink(document.getElementById("stream-link").value.trim());
+      if (!id) {
+        document.getElementById("stream-error").textContent = "Enter a YouTube watch, live, or share link.";
+        return;
+      }
+      streamCommand("prepare", { youtube_id: id,
+        p1: document.getElementById("stream-p1").value.trim(),
+        p2: document.getElementById("stream-p2").value.trim() });
+    });
+    const result = document.getElementById("stream-result");
+    if (result) result.addEventListener("click", () => {
+      draft = newDraft({ p1: match.p1, p2: match.p2,
+        replay: "https://www.youtube.com/watch?v=" + match.youtube_id });
+      location.hash = "#/log";
+    });
+    if (manage && active) streamTimer = setTimeout(() => streamCommand("status"), 5000);
+    if (!manage) streamTimer = setTimeout(pollStream, 15000);
+  }
+
+  async function pollStream() {
+    const previous = JSON.stringify(state.broadcast);
+    await refresh();
+    if (location.hash !== "#/stream") return;
+    if (previous !== JSON.stringify(state.broadcast)) renderStream(false);
+    else streamTimer = setTimeout(pollStream, 15000);
+  }
+
+  async function streamCommand(action, extra = {}) {
+    if (streamBusy) return;
+    clearTimeout(streamTimer);
+    streamBusy = true;
+    app.querySelectorAll("[data-stream], #prepare-stream button").forEach((button) => { button.disabled = true; });
+    try {
+      const out = await api("/broadcast", { action, youtube_id: state.broadcast?.youtube_id, ...extra });
+      const changed = JSON.stringify(state.broadcast) !== JSON.stringify(out.broadcast);
+      state.broadcast = out.broadcast;
+      store.set("state", state);
+      if (location.hash === "#/stream/manage") {
+        if (changed || action !== "status") renderStream(true);
+        else streamTimer = setTimeout(() => streamCommand("status"), 5000);
+      }
+    } catch (error) {
+      if (location.hash === "#/stream/manage") {
+        if (error.status === 401) renderStream(true);
+        else {
+          if (error.status === 409) {
+            await refresh();
+            if (location.hash !== "#/stream/manage") return;
+            renderStream(true);
+          }
+          const message = document.getElementById("stream-error");
+          if (message) message.textContent = error.message;
+          // Status checks can recover a disconnected OBS session.
+          streamTimer = setTimeout(() => streamCommand("status"), 5000);
+        }
+      }
+    } finally {
+      streamBusy = false;
+      app.querySelectorAll("[data-stream], #prepare-stream button").forEach((button) => { button.disabled = false; });
+    }
   }
 
   // ---------- logging a game ----------
@@ -660,6 +780,8 @@
         <label id="lenlab">Loser's "Out at" time, if you have it</label>
         ${wheelsHtml(d.length)}
         <p class="muted small">Drag each number. Leave the minutes on – if you don't have the time.</p>
+        <label for="replay">YouTube replay link (optional)</label>
+        <input id="replay" type="url" value="${esc(d.replay || "")}" />
         ${both ? stakesHtml(d.p1.trim(), d.p2.trim()) : ""}
         <p class="muted small" style="margin-top:14px">The game counts as soon as you submit. The player who lost has ${state.config.dispute_hours} hours to dispute it.</p>
         <p class="error" role="alert" id="err"></p>
@@ -670,6 +792,7 @@
     const read = () => {
       d.p1 = document.getElementById("p1").value; d.p2 = document.getElementById("p2").value;
       d.length = wheelsValue();
+      d.replay = document.getElementById("replay").value.trim();
     };
     wheelsStart(d.length);
     ["p1", "p2"].forEach((id) => document.getElementById(id).addEventListener("change", () => { read(); renderLog(); }));
@@ -697,13 +820,15 @@
       if (!m) return fail("Set the time on the two wheels, or leave the minutes on – for no time.");
       duration = +m[1] * 60 + +m[2] || null;
     }
+    const youtubeId = youtubeIdFromLink(d.replay);
+    if (d.replay && !youtubeId) return fail("Enter a YouTube watch, live, or share link.");
     if (!d.body) {
       d.body = { played_at: new Date().toISOString(), client_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()) };
     }
     const body = Object.assign(d.body, {
       p1, p2, winner: same(d.winner, p1) ? p1 : p2, stocks: d.stocks, duration_s: duration,
       char1: d.char1, char2: d.char2, stats: d.stats, logged_by: me() || null, not_duplicate: !!notDuplicate,
-      scan: d.scan || null,
+      scan: d.scan || null, youtube_id: youtubeId,
     });
     button.disabled = true;
     try {
@@ -839,6 +964,10 @@
         <div class="mid">beat</div>
         <a class="side" href="#/p/${enc(g.loser)}">${avatar(g.loser, "lg")}<div class="t">${esc(g.loser)}</div>
           <div class="${g.delta === null ? "muted small" : "down num"}">${g.delta === null ? "lost" : "−" + g.delta}</div></a></div>
+      ${g.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(g.youtube_id) ? `<h2>Match replay</h2>
+        <iframe title="Match replay" loading="lazy" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
+          src="https://www.youtube-nocookie.com/embed/${g.youtube_id}"></iframe>
+        <a href="https://www.youtube.com/watch?v=${g.youtube_id}">Watch on YouTube</a>` : ""}
       <p class="muted small" style="text-align:center;margin-top:10px">${when(g.at)} · ${stocksText(g.stocks)}${g.duration_s ? " · out at " + mmss(g.duration_s) : ""}${g.logged_by ? " · logged by " + esc(g.logged_by) : ""}</p>
       ${frozen ? `<div class="note down"><b>Disputed by ${esc(g.disputed_by)}</b> on ${when(g.disputed_at)}. It does not count until both players agree.</div>`
         : `<div class="note">${esc(g.reason)}</div>`}
@@ -1118,6 +1247,7 @@
     // A new phone says who it is before anything else, unless it chose to just watch.
     if (!me() && !store.get("watching", false)) return renderMe(true);
     switch (parts[0]) {
+      case "stream": return renderStream(parts[1] === "manage");
       case "log": return renderLog();
       case "done": return renderDone();
       case "games": return renderGames();

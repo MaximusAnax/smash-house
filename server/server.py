@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Smash house leaderboard server. Python standard library only.
 
-Shaped as a small public tool: it runs from this one folder, reaches no other files and
-no credentials, never stores an image, and exposes three narrow endpoints, each rate
-limited and each checking the house passcode:
+The board stores match metadata and exposes narrow endpoints, each rate limited
+and checking the house passcode. Optional stream controls call a local OBS helper.
 
   POST /read     one camera frame in, the read fields out. The image is never stored;
                  the text the reader recognised is logged so the reader can be improved.
   POST /games    one game record in, an acknowledgement (with that game's result) out.
   POST /resolve  one game id and an action in (dispute, propose, approve, reject), an
                  acknowledgement out.
+  POST /broadcast prepare, check, start or finish one optional OBS broadcast.
   GET  /health   liveness only.
 
 Nobody reads a board from this server. After every change it writes the boards as JSON
@@ -35,6 +35,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import rating
+import broadcast
 import reader
 
 HERE = Path(__file__).resolve().parent
@@ -82,7 +83,7 @@ MAX_BODY = 3 * 1024 * 1024
 TAG_RE = re.compile(r"^[^\x00-\x1f]{1,20}$")
 # (requests per caller, seconds, requests overall) for each endpoint.
 # A real scan sends about 1.3 frames a second for up to 45 seconds, so /read allows a steady stream.
-LIMITS = {"read": (120, 60, 300), "games": (20, 600, 100), "resolve": (20, 600, 100), "badcode": (10, 600, 50)}
+LIMITS = {"broadcast": (300, 600, 1000), "read": (120, 60, 300), "games": (20, 600, 100), "resolve": (20, 600, 100), "badcode": (10, 600, 50)}
 # One line of text per frame read and per game submitted, for tuning the reader. Never an image.
 SCAN_LOG = os.environ.get("SCAN_LOG", "1") != "0"
 
@@ -100,7 +101,7 @@ CREATE TABLE IF NOT EXISTS games (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, p1 INTEGER NOT NULL, p2 INTEGER NOT NULL,
   winner INTEGER NOT NULL, stocks INTEGER NOT NULL, duration_s INTEGER, char1 TEXT, char2 TEXT,
   kos1 INTEGER, falls1 INTEGER, sds1 INTEGER, kos2 INTEGER, falls2 INTEGER, sds2 INTEGER,
-  logged_by TEXT, client_id TEXT UNIQUE,
+  logged_by TEXT, client_id TEXT UNIQUE, youtube_id TEXT,
   status TEXT NOT NULL DEFAULT 'ok',            -- ok | frozen (disputed) | void
   disputed_by TEXT, disputed_at TEXT, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS proposals (
@@ -147,7 +148,9 @@ def init():
                     (PRIVATE_DIR, 0o700), (BACKUP_DIR, 0o700), (LOG_DIR, 0o700)):
         d.chmod(mode)
     conn = db()
-    conn.executescript(SCHEMA)
+    conn.executescript(SCHEMA + broadcast.SCHEMA)
+    if "youtube_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(games)")}:
+        conn.execute("ALTER TABLE games ADD COLUMN youtube_id TEXT")
     conn.commit()
     conn.close()
     for f in DATA_DIR.glob("smash.db*"):
@@ -291,7 +294,7 @@ def game_out(g, note, players):
         "w_before": note["w_before"] if note["w_before"] is not None and note["w_placed"] else None,
         "l_before": note["l_before"] if note["l_before"] is not None and note["l_placed"] else None,
         "reason": rating.reason(players[w], players[l], note, g["stocks"]),
-        "events": events, "logged_by": g["logged_by"],
+        "events": events, "logged_by": g["logged_by"], "youtube_id": g["youtube_id"],
     }
 
 
@@ -333,7 +336,7 @@ def build_state(conn, now=None):
         frozen.append({"id": g["id"], "at": g["at"], "p1": players[g["p1"]], "p2": players[g["p2"]],
                        "winner": players[g["winner"]], "loser": players[loser_of(g)], "stocks": g["stocks"],
                        "duration_s": g["duration_s"], "disputed_by": g["disputed_by"],
-                       "disputed_at": g["disputed_at"], "proposal": pending.get(g["id"])})
+                       "disputed_at": g["disputed_at"], "youtube_id": g["youtube_id"], "proposal": pending.get(g["id"])})
     frozen_ids = {f["id"] for f in frozen}
 
     return {
@@ -344,7 +347,8 @@ def build_state(conn, now=None):
                    "bottom_rank_base": rating.BOTTOM_RANK_BASE, "demote_buffer": rating.DEMOTE_BUFFER,
                    "rank_steps": rating.RANK_STEPS, "place_games": rating.PLACE_GAMES,
                    "place_opponents": rating.PLACE_OPPONENTS, "dispute_hours": DISPUTE_HOURS,
-                   "scan": reader.enabled()},
+                   "scan": reader.enabled(), "stream_controls": broadcast.enabled()},
+        "broadcast": broadcast.current(conn),
         "launch": launch,
         "players": sorted([player_row(k) for k in players],
                           key=lambda p: (not p["placed"], -(p.get("rating") or 0), p["tag"].lower())),
@@ -436,6 +440,9 @@ def add_game(conn, body):
         raise ApiError(400, "Stocks left must be 1, 2 or 3.")
     duration = small_int(body.get("duration_s"), 1, 3599, "Game length")
     chars = [(str(body.get(k) or "").strip()[:30] or None) for k in ("char1", "char2")]
+    youtube_id = body.get("youtube_id")
+    if youtube_id is not None and (not isinstance(youtube_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{11}", youtube_id)):
+        raise ApiError(400, "Invalid YouTube video ID.")
     raw_stats = body.get("stats") if isinstance(body.get("stats"), dict) else {}
     stats = []
     for side in ("p1", "p2"):
@@ -478,9 +485,9 @@ def add_game(conn, body):
     winner = p1 if winner_tag.lower() == p1_tag.lower() else p2
     gid = conn.execute(
         "INSERT INTO games (at,p1,p2,winner,stocks,duration_s,char1,char2,kos1,falls1,sds1,kos2,falls2,sds2,"
-        "logged_by,client_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "logged_by,client_id,created_at,youtube_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (iso(at), p1, p2, winner, stocks, duration, chars[0], chars[1], *stats[0], *stats[1],
-         (str(body.get("logged_by") or "").strip()[:20] or None), client_id, iso(now))).lastrowid
+         (str(body.get("logged_by") or "").strip()[:20] or None), client_id, iso(now), youtube_id)).lastrowid
     conn.commit()
 
     players, games = load(conn)
@@ -735,7 +742,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.partition("?")[0]
-        bucket = {"/read": "read", "/games": "games", "/resolve": "resolve"}.get(path)
+        bucket = {"/read": "read", "/games": "games", "/resolve": "resolve", "/broadcast": "broadcast"}.get(path)
         try:
             if not bucket:
                 raise ApiError(404, "Not found.")
@@ -782,15 +789,21 @@ class Handler(BaseHTTPRequestHandler):
             with write_lock:
                 conn = db()
                 try:
-                    out = add_game(conn, body) if bucket == "games" else resolve(conn, body)
+                    if bucket == "broadcast":
+                        out = broadcast.command(conn, body, clean_tag)
+                    else:
+                        out = add_game(conn, body) if bucket == "games" else resolve(conn, body)
+                except broadcast.BroadcastError:
+                    export()
+                    raise
                 finally:
                     conn.close()
                 export()
             if bucket == "games":
                 scan_log(game_log_entry(body, out))
             self.send(200, {"ok": True, **out})
-        except ApiError as e:
-            self.send(e.status, {"error": e.message, **e.extra})
+        except (ApiError, broadcast.BroadcastError) as e:
+            self.send(e.status, {"error": e.message, **getattr(e, "extra", {})})
         except Exception as e:
             print("error:", repr(e), file=sys.stderr)
             self.send(500, {"error": "Something went wrong on the server."})

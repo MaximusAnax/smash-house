@@ -10,19 +10,52 @@ The server is built to the "public tools" rule for the Mac mini.
 
 - **Reading is static.** After every change the server writes the boards to `data/export/public/<EXPORT_KEY>/state.json`. The page reads that file from a static host. Phones never ask the mini for a board.
 - **Reads are public but unguessable.** There is no passcode on reading. The address contains `EXPORT_KEY`, a long random value that is never committed. Players get it inside their invite link, `https://smash.abaziz.org/#k=<key>`, and their phone remembers it. Anyone who is given the link can read the boards; changing the key cuts everyone off until they get the new link.
-- **Three narrow endpoints**, each rate limited and each checking the house passcode:
+- **Narrow endpoints**, each rate limited and each checking the house passcode:
 
 | Endpoint | In | Out |
 | --- | --- | --- |
 | `POST /read` | one camera frame | the fields read from it; the image is never stored |
 | `POST /games` | one game record | an acknowledgement with that game's result |
 | `POST /resolve` | one game id and an action | an acknowledgement |
+| `POST /broadcast` | prepare, status, start or stop for one broadcast | the broadcast and OBS output status |
 
-- **One folder, no credentials.** Everything lives under `server/`. The passcode is kept only as a SHA-256 hash. Nothing is pushed anywhere by this process.
+- **Local settings.** Board files live under `server/`. The passcode is kept as a SHA-256 hash. Optional streaming controls use the local OBS WebSocket password from the server environment. The publishing account holds the storage credentials.
 - **No image is ever written to disk.** The text the reader recognised in each frame is logged (see "Scan log"), so the reader can be improved from real scans.
 - **It binds to one address** (`127.0.0.1` by default) and refuses to bind to all interfaces.
 
 Publishing `data/export/public/` to the static host is a separate job, `publish_export.py`, run from a different account because it holds the storage credential and the server must not. See "Publishing the boards". The host is Cloudflare R2, and it is set up. The boards on the site update once the server and the publish job are running on the mini.
+
+## Match broadcasts and replays
+
+The Board's House stream link opens the current match. Manage broadcast requires
+the house code. For this first version, prepare a new unlisted event in YouTube
+Studio for each match, enable automatic start and automatic stop, and select it
+in OBS. The program uses OBS's existing YouTube destination settings.
+
+Enter both player tags and that event's link on the stream page, then choose
+Prepare broadcast and Go live. The page reports Sending video when it has asked
+OBS to stream. Check the YouTube player before starting the fight. This status
+describes the OBS feed. YouTube's player shows whether the broadcast is live.
+
+Finish match stops OBS streaming. YouTube ends the event after its auto-stop
+delay and processes the replay. Log this result fills in both tags and the replay
+link. Ordinary scanned and typed results also accept an optional YouTube replay
+link. The database and public export store the video ID alongside the result.
+Video remains hosted by YouTube.
+
+Broadcast IDs are unique so an ended event cannot be reused. Start and stop
+requests include the selected ID so an old page cannot control a different
+match. Repeated requests check OBS status, and only one broadcast is prepared at
+a time. OBS disconnections show an error and allow recovery. Live commands are
+sent immediately and require the server to be reachable.
+
+Install and check the optional OBS environment as described in
+[`tools/README.md`](../tools/README.md). Set `OBS_PYTHON` to its absolute Python
+path, `OBS_PORT=4455`, and `OBS_WEBSOCKET_PASSWORD` in the server's local
+environment or ignored `.env`, then restart the board server. Keep automatically
+recording while streaming disabled in OBS. A start request refuses to proceed
+if OBS is already recording. The existing publishing job exports the broadcast
+metadata with the board.
 
 ## Scoring
 
