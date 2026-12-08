@@ -85,6 +85,25 @@ The reader in use is in `reader_ocr/`. It uses the text recognition built into m
 | `read_screen.py` | Turns the recognised text into a result. |
 | `smash_reader` | The command to set as `READER_CMD`. |
 
+### How this reader was chosen
+
+Each candidate read the same 54 real photos of results screens, shrunk to 1920 pixels wide, and was checked against a hand-made answer key. The pass mark was 43 fully correct and about 3 seconds a read. Tested on the Mac mini (24 GB) on 7 December 2026.
+
+| Reader | Fully correct | Time per read | Result |
+| --- | --- | --- | --- |
+| Text recognition plus layout rules (`reader_ocr/`), first version | 46 of 54 | 0.28 s | pass |
+| The same, after the second step that looks at each number cell | 47 of 54 | 0.31 s | pass |
+| `molmo3:8b` | 17 of 54 | 4.6 s | fail |
+| `bonsai-2:27b` | 7 of 54 | 25 s | fail |
+| `molmo3:4b` | 5 of 54 | 2.8 s | fail |
+| `mimo-v2.6:9b` | 2 of 54 | 9 s | fail |
+| `qwen3.8:27b` | did not run | | out of memory |
+
+- The text reader gave no wrong value silently. Where it could not read a game in full it left the field empty and said what was missing (most often the stocks, sometimes a tag).
+- At 1280 pixels wide the first version dropped to 40 of 54, still with no silent errors. This is why the page sends frames 1920 wide.
+- Its rules were tuned on these same 54 photos, so the photo score flatters it. The honest check is live use: in the first live test from a phone, two real games both locked with the right result, a normal one in 4.6 seconds over 6 frames.
+- The photos and the answer key are not in this repository, because they show real players' tags.
+
 The reader must not depend on AppKit. On the mini it runs as a background service in an account nobody is logged in to, where there is no window server: AppKit's image loading waited about 30 seconds there and returned nothing. Images are decoded with ImageIO instead. When the reader itself fails, it says why on standard error, the server logs one `reader:` line, and the page is told the reader is not working (a 503) instead of being told the screen was wrong.
 
 The reader has no built-in list of tags, and it can name only tags it is given. The server passes them as `SMASH_TAGS`: players already on the board, plus `LAUNCH_ROSTER`, plus `KNOWN_TAGS`.
