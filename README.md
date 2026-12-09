@@ -7,6 +7,11 @@ time from Players. The challenge gets its own livestream and replay, and the
 capture-card results screen is read automatically at the end. Setup is covered
 in [tools/README.md](tools/README.md).
 
+Challenge banners appear across the website, with optional device push alerts
+for new and live challenges. House stream includes desktop YouTube chat and a
+YouTube chat link for phones. Push needs a one-time signing-key setup on the
+mini and opt-in on each device; see the same setup guide.
+
 The board is at [smash.abaziz.org](https://smash.abaziz.org/). It only shows anything if you have the invite link.
 
 ## How it fits together

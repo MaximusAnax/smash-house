@@ -47,7 +47,7 @@ def current(conn):
     if not match:
         return None
     public = {key: match[key] for key in (
-        "id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at")}
+        "id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at")}
     if match["status"] == "needs_result" and match["result_json"]:
         public["suggested_result"] = json.loads(match["result_json"])
     return public

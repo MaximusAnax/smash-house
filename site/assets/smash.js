@@ -59,6 +59,10 @@
   let streamTimer = null;
   let streamBusy = false;
   let camera = null;       // the live camera stream while scanning
+  const pushWorker = "serviceWorker" in navigator && window.isSecureContext
+    ? navigator.serviceWorker.register(new URL("./sw.js", location.href)).catch(() => null) : Promise.resolve(null);
+  let alertTimer = null;
+  let alertOffline = true;
 
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const enc = encodeURIComponent;
@@ -132,12 +136,18 @@
       const res = await fetch(STATE_URL, { cache: "no-store" });
       badKey = res.status === 404;
       if (!res.ok) throw new Error("bad status");
-      state = await res.json();
+      const fresh = await res.json();
+      fresh.broadcast = newestBroadcast(state?.broadcast, fresh.broadcast);
+      state = fresh;
       stale = false;
+      alertOffline = false;
       store.set("state", state);
+      drawChallengeAlert();
     } catch (e) {
       stale = true;
+      alertOffline = true;
     }
+    drawChallengeAlert();
     await flushQueue();
   }
 
@@ -214,6 +224,9 @@
 
   function chrome(tab) {
     document.title = "Smash House Board";
+    document.body.classList.toggle("stream-page", tab === "stream");
+    document.querySelector(".alerts-link").hidden = false;
+    drawChallengeAlert();
     clearTimeout(streamTimer);
     stopCamera();
     const queued = store.get("queue", []).length;
@@ -238,7 +251,7 @@
     if (store.get("code", "")) return false;
     chrome("");
     app.innerHTML = `<h1>House code</h1>
-      <p class="lede">Needed to log a result or control a broadcast. Ask anyone who plays at the house.</p>
+      <p class="lede">Needed to log a result, control a broadcast, or enable push alerts. Ask anyone who plays at the house.</p>
       <form id="gate"><label for="code">Code</label>
       <input id="code" type="password" autocomplete="off" required />
       <p class="error" role="alert">${esc(msg || "")}</p>
@@ -392,6 +405,115 @@
 
   const challengeActive = () => state.broadcast && !["ended", "cancelled"].includes(state.broadcast.status);
 
+  // Published state can lag behind a direct response from the mini. Never turn a live
+  // match back into 'starting', or replace a new challenge with an older published one.
+  function newestBroadcast(previous, next) {
+    if (!previous) return next || null;
+    if (!next || Number(previous.created_at) > Number(next.created_at)) return previous;
+    if (previous.id === next.id && Number(previous.changed_at || 0) > Number(next.changed_at || 0)) return previous;
+    return next;
+  }
+
+  function setBroadcast(match) {
+    state.broadcast = newestBroadcast(state.broadcast, match);
+    alertOffline = false;
+    store.set("state", state);
+    drawChallengeAlert();
+  }
+
+  function drawChallengeAlert() {
+    const box = document.getElementById("challenge-alert");
+    const match = state?.broadcast;
+    const active = match && ["creating", "starting", "waiting", "live"].includes(match.status);
+    box.hidden = !active;
+    const signature = active ? match.id + ":" + match.status + ":" + match.p1 + ":" + match.p2 + ":" + alertOffline : "";
+    if (box.dataset.match === signature) return;
+    box.dataset.match = signature;
+    box.innerHTML = active ? `<a href="#/stream"><span class="pill ${match.status === "live" && !alertOffline ? "live-pill" : ""}">${alertOffline ? "Last known match" : match.status === "live" ? "Live now" : "Challenge starting"}</span>
+      <span>${esc(match.p1)} vs. ${esc(match.p2)}</span><b>Watch ${icon("chev")}</b></a>` : "";
+  }
+
+  async function pollChallengeAlerts() {
+    clearTimeout(alertTimer);
+    try {
+      if (!STATE_URL || !state || document.visibilityState !== "visible" || location.hash.startsWith("#/stream")) return;
+      const response = await fetch(STATE_URL, { cache: "no-store" });
+      if (!response.ok) throw new Error("Could not refresh challenge status");
+      const fresh = await response.json();
+      setBroadcast(fresh.broadcast);
+    } catch { alertOffline = true; drawChallengeAlert(); }
+    finally { alertTimer = setTimeout(pollChallengeAlerts, 10000); }
+  }
+
+  async function renderNotifications() {
+    chrome("me");
+    const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const supported = "PushManager" in window && "Notification" in window && "serviceWorker" in navigator && window.isSecureContext;
+    const needsInstall = ios && !STANDALONE;
+    const configured = !!state.config.push?.enabled;
+    app.innerHTML = `<h1>Challenge alerts</h1><p class="lede">Know when a challenge starts and when the fight goes live.</p>
+      <div class="card notification-card"><h2>In the website</h2><p>When a match is starting or live, a Watch banner appears on every page. No permission needed.</p></div>
+      <div class="card notification-card"><h2>On this device</h2><p>Get push alerts even when Smash House is closed. Tap an alert to open House stream.</p>
+      ${needsInstall ? '<p>Add Smash House to your Home Screen, open it from that icon, then enable alerts here.</p><a class="btn" href="#/install">Add to Home Screen</a>' : ""}
+      ${!supported && !needsInstall ? '<p>This browser does not support push alerts. In-app alerts still work.</p>' : ""}
+      ${!configured ? '<p>House push alerts are not available yet. In-app alerts still work.</p>' : ""}
+      <p id="push-status" role="status">${supported && !needsInstall ? "Checking this device…" : ""}</p>
+      <p class="error" id="push-error" role="alert"></p>
+      <button class="btn" id="push-enable" ${!supported || needsInstall || !configured ? "hidden" : ""} disabled>Enable push alerts</button>
+      <button class="btn quiet" id="push-disable" hidden>Turn off push alerts</button></div>
+      <p class="muted small">Alerts are optional, apply to this device, and cover house challenges. Your phone's notification and Focus settings control how they appear.</p>`;
+    if (!supported || needsInstall) return;
+    const registration = await pushWorker;
+    if (location.hash !== "#/notifications") return;
+    const status = document.getElementById("push-status");
+    const enable = document.getElementById("push-enable"), disable = document.getElementById("push-disable");
+    if (!registration) { status.textContent = "Could not prepare notifications. Reload and try again."; return; }
+    // Registration must be active before the user taps Enable (Safari requires a user gesture).
+    let subscription;
+    try {
+      await navigator.serviceWorker.ready;
+      subscription = await registration.pushManager.getSubscription();
+    } catch {
+      if (status.isConnected) status.textContent = "Could not check notifications. Check this browser's settings and reload.";
+      return;
+    }
+    if (!status.isConnected) return;
+    status.textContent = subscription && store.get("push-enabled", false) ? "Push alerts are enabled on this device."
+      : Notification.permission === "denied" ? "Notifications are blocked. Allow them in your browser or device settings, then return here." : "Push alerts are off on this device.";
+    enable.hidden = !configured || (subscription && store.get("push-enabled", false));
+    enable.disabled = Notification.permission === "denied";
+    disable.hidden = !subscription;
+    enable.onclick = async () => {
+      if (needCode()) return;
+      enable.disabled = true;
+      try {
+        // subscribe() requests permission directly from this button's user gesture.
+        const key = Uint8Array.from(atob(state.config.push.public_key.replace(/-/g, "+").replace(/_/g, "/") + "="), (c) => c.charCodeAt(0));
+        subscription = subscription || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        await api("/notifications", { action: "subscribe", subscription: subscription.toJSON() });
+        store.set("push-enabled", true);
+        if (location.hash === "#/notifications") renderNotifications();
+      } catch (error) {
+        if (status.isConnected) document.getElementById("push-error").textContent = error.message || "Could not enable alerts. Check this device's notification settings and try again.";
+        enable.disabled = false;
+      }
+    };
+    disable.onclick = async () => {
+      disable.disabled = true;
+      const saved = subscription.toJSON();
+      try {
+        await subscription.unsubscribe();
+        store.del("push-enabled");
+        // Browser unsubscribe takes effect even if the mini cannot currently be reached.
+        await api("/notifications", { action: "unsubscribe", subscription: saved }).catch(() => {});
+        if (location.hash === "#/notifications") renderNotifications();
+      } catch {
+        if (status.isConnected) document.getElementById("push-error").textContent = "Could not turn alerts off. Try again or use this device's notification settings.";
+        disable.disabled = false;
+      }
+    };
+  }
+
   function renderChallenge() {
     if (!me()) { location.hash = "#/me"; return; }
     if (needCode()) return;
@@ -426,15 +548,14 @@
       try {
         const out = await api("/broadcast", { action: "challenge", ...request });
         store.del("challenge-request");
-        state.broadcast = out.broadcast;
-        store.set("state", state);
+        setBroadcast(out.broadcast);
         location.hash = "#/stream";
       } catch (error) {
         if (error.status === 401) return renderChallenge();
         if (error.status === 409) {
           const out = await api("/broadcast", { action: "status" }).catch(() => null);
           if (out?.broadcast) {
-            state.broadcast = out.broadcast;
+            setBroadcast(out.broadcast);
             location.hash = "#/stream";
             return;
           }
@@ -458,9 +579,16 @@
     app.innerHTML = `<h1>${match ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
       ${match ? `<p role="status">${labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
       ${match?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id) && match.status !== "cancelled" ? `
-        <iframe title="House match" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
+        <div class="stream-layout"><section aria-label="Match video"><iframe class="match-video" title="House match" allowfullscreen
           src="https://www.youtube-nocookie.com/embed/${match.youtube_id}"></iframe>
-        <p><a href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p>` : ""}
+        <p><a href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p></section>
+        ${["starting", "waiting", "live"].includes(match.status) ? `<section class="card stream-chat" aria-labelledby="chat-heading">
+          <h2 id="chat-heading">Match chat</h2><iframe class="chat-frame" title="YouTube live chat" referrerpolicy="origin"
+            src="https://www.youtube.com/live_chat?v=${match.youtube_id}&amp;embed_domain=${enc(location.hostname)}"></iframe>
+          <p class="chat-mobile">YouTube's embedded chat is not available on mobile. Join the conversation on YouTube.</p>
+          <p class="chat-help">If chat does not load, open the match on YouTube. A YouTube sign-in may be needed to post.</p>
+          <a class="btn quiet" href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Open YouTube chat</a>
+        </section>` : ""}</div>` : ""}
       ${match?.error ? `<p class="note" role="status">${esc(match.error)}</p>` : ""}
       ${match?.status === "live" ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
       <p class="error" id="stream-error" role="alert"></p>
@@ -489,12 +617,13 @@
 
   async function pollStream() {
     if (!location.hash.startsWith("#/stream")) return;
-    const previous = JSON.stringify(state.broadcast);
+    const viewKey = (match) => { const { changed_at, ...view } = match || {}; return JSON.stringify(view); };
+    const previous = viewKey(state.broadcast);
     const participant = state.broadcast && (same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
     if (participant && store.get("code", "")) {
       const out = await api("/broadcast", { action: "status" }).catch(() => null);
       if (out) {
-        state.broadcast = out.broadcast;
+        setBroadcast(out.broadcast);
         if (out.result && !state.games.some((game) => game.id === out.result.id)) {
           state.games.push(out.result);
           catchUp();
@@ -503,7 +632,7 @@
       }
     } else await refresh();
     if (!location.hash.startsWith("#/stream")) return;
-    if (previous !== JSON.stringify(state.broadcast)) renderStream();
+    if (previous !== viewKey(state.broadcast)) renderStream();
     else streamTimer = setTimeout(pollStream, 5000);
   }
 
@@ -514,8 +643,7 @@
     app.querySelectorAll("[data-stream]").forEach((button) => { button.disabled = true; });
     try {
       const out = await api("/broadcast", { action, challenge_id: state.broadcast?.id });
-      state.broadcast = out.broadcast;
-      store.set("state", state);
+      setBroadcast(out.broadcast);
       if (location.hash.startsWith("#/stream")) renderStream();
     } catch (error) {
       if (location.hash.startsWith("#/stream")) {
@@ -1286,6 +1414,7 @@
     if (!me() && !store.get("watching", false)) return renderMe(true);
     switch (parts[0]) {
       case "challenge": return renderChallenge();
+      case "notifications": return renderNotifications();
       case "stream":
         if (parts[1] === "manage" && needCode()) return;
         return renderStream();
@@ -1313,7 +1442,10 @@
     if (document.visibilityState !== "visible") return stopCamera();
     // Coming back to the tab: pick up games other people logged, unless a form is open.
     if (!draft && !installMode && !/^#\/(log|game|me|install)/.test(location.hash)) start();
+    pollChallengeAlerts();
   });
   if (state && STATE_URL) route();   // show the saved board at once, then update it
   start();
+  drawChallengeAlert();
+  alertTimer = setTimeout(pollChallengeAlerts, 10000);
 })();

@@ -198,9 +198,10 @@ class ChallengeTests(unittest.TestCase):
 
     def test_results_screens_do_not_count_as_gameplay(self):
         self.live()
-        for frame in NOT_A_FIGHT * 3:
+        for frame in NOT_A_FIGHT:
             self.raw = copy.deepcopy(frame)
-            self.tick()
+            self.tick(4)
+            self.assertEqual(broadcast.latest(self.conn)["seen_play"], 0)
         self.raw = copy.deepcopy(RESULT)
         self.tick(4)
         self.assertTrue(self.active)
