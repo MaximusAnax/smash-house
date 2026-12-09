@@ -44,6 +44,21 @@ preserving all OBS/YouTube/reader settings. `OBS_PYTHON` is reused for push; set
 `PUSH_PYTHON` only if using a separate helper environment. Restart the existing
 board service and let its public export publish. Deploy the frontend too.
 
+### Keeping the signing key out of the board's account
+
+Where the account running the board must not hold secrets, run
+`tools/push_signer.py` as a different local account instead of saving a key
+file. It takes the key (the PEM, or one line of base64 PKCS8 DER, for example
+out of a password manager) on standard input with `--key-stdin`, or from
+`PUSH_PRIVATE_KEY` in its environment, with `PUSH_SUBJECT`, keeps it in memory only, and listens on `127.0.0.1` (port 8643,
+or `PUSH_SIGNER_PORT`). It needs only the `cryptography` package. On the board,
+set `PUSH_PUBLIC_KEY` to what `GET /public-key` answers and
+`PUSH_SIGNER_URL=http://127.0.0.1:8643`, and leave `PUSH_PRIVATE_KEY_FILE` and
+`PUSH_SUBJECT` empty. For each alert the push helper asks the signer for a
+one-hour signed header for that push service; the signer signs only for the
+Apple, Google, Mozilla and Windows push services. Alerts are not sent while the
+signer is down; pending ones retry and expire as usual.
+
 Each housemate opens the bell button → Challenge alerts → Enable push alerts
 and approves the browser/device permission. The house code is required to
 register a device. On iPhone/iPad, add the board through its existing Add to

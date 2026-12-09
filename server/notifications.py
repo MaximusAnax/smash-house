@@ -34,10 +34,12 @@ class NotificationError(Exception):
 def public_config():
     key = os.environ.get("PUSH_PUBLIC_KEY", "")
     private = os.environ.get("PUSH_PRIVATE_KEY_FILE", "")
-    enabled = bool(re.fullmatch(r"[A-Za-z0-9_-]{87}", key)
-                   and private and Path(private).is_file()
-                   and (os.environ.get("PUSH_PYTHON") or os.environ.get("OBS_PYTHON"))
-                   and re.fullmatch(r"mailto:[^\s@]+@[^\s@]+", os.environ.get("PUSH_SUBJECT", "")))
+    # Either this account holds the signing key, or a local signer in another account does.
+    keyed = (private and Path(private).is_file()
+             and re.fullmatch(r"mailto:[^\s@]+@[^\s@]+", os.environ.get("PUSH_SUBJECT", "")))
+    signer = re.fullmatch(r"http://127\.0\.0\.1:\d{2,5}", os.environ.get("PUSH_SIGNER_URL", ""))
+    enabled = bool(re.fullmatch(r"[A-Za-z0-9_-]{87}", key) and (keyed or signer)
+                   and (os.environ.get("PUSH_PYTHON") or os.environ.get("OBS_PYTHON")))
     return {"enabled": enabled, "public_key": key if enabled else ""}
 
 

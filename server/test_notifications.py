@@ -32,7 +32,7 @@ class NotificationTests(unittest.TestCase):
         key = root / "private.pem"
         key.write_text("test key; no network")
         env = patch.dict("os.environ", PUSH_PUBLIC_KEY=b64(b"\x04" + b"x" * 64), PUSH_PRIVATE_KEY_FILE=str(key),
-                         PUSH_PYTHON="test", PUSH_SUBJECT="mailto:house@example.test")
+                         PUSH_PYTHON="test", PUSH_SUBJECT="mailto:house@example.test", PUSH_SIGNER_URL="")
         env.start()
         self.addCleanup(env.stop)
         server.init()
@@ -83,6 +83,14 @@ class NotificationTests(unittest.TestCase):
             self.assertEqual(self.count("push_events"), 0)
             with self.assertRaises(notifications.NotificationError):
                 self.subscribe()
+
+    def test_a_local_signer_enables_push_without_a_key_in_this_account(self):
+        with patch.dict("os.environ", PUSH_PRIVATE_KEY_FILE="", PUSH_SUBJECT="", PUSH_SIGNER_URL="http://127.0.0.1:8643"):
+            self.assertTrue(notifications.public_config()["enabled"])
+            self.assertTrue(self.subscribe()["subscribed"])
+        for url in ("http://example.test:8643", "https://127.0.0.1:8643", "http://127.0.0.1:8643/x", "http://127.0.0.1"):
+            with self.subTest(url=url), patch.dict("os.environ", PUSH_PRIVATE_KEY_FILE="", PUSH_SIGNER_URL=url):
+                self.assertFalse(notifications.public_config()["enabled"])
 
     def test_created_and_live_are_recorded_once_without_a_subscriber_backlog(self):
         notifications.observe(self.conn, self.match)
