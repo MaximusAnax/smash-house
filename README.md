@@ -28,3 +28,20 @@ The rules, the leagues and every setting are written up in [`server/README.md`](
 ## Licence
 
 MIT. See [`LICENSE`](LICENSE).
+
+## Where we left off
+
+Dec 8, 2026.
+
+- **Automatic challenges are live on the mini**, running `de7df9a`. A challenge between two players streamed, ended by itself when the stats screen came up, logged the game and attached the YouTube replay. The numbers were checked against the screen.
+- **Two fixes came out of the first real setup**, both merged:
+  - `tools/youtube_setup.py` crashed after sign-in on a channel with more than 50 encoder streams (pull request 5).
+  - The watcher never recognised a fight with no timer, because the damage `%` is usually misread (pull request 6).
+- **Still unproven:**
+  - The fixed `youtube_setup.py` has not been run end to end. Its first run is the next sign-in.
+  - The gameplay test rests on frames from one match on one stage, and one challenge that finished by itself.
+- **Coming up:** the Google project is in Testing, so the YouTube sign-in expires about seven days after Dec 8. Then run `youtube_setup.py` again and turn challenges back on with the new credentials. Publishing the Google app would end that cycle.
+- **Worth knowing:**
+  - A challenge only scores when the two challenged players are the ones playing, under their board tags. Anyone else's stats screen is ignored, by design.
+  - Installing a new server version restarts it. A live challenge survived that once, but do not count on it.
+  - How the server, the challenge secrets and the board publisher are installed on the mini is written up on the mini, not in this repository.
