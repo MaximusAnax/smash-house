@@ -32,7 +32,7 @@ class NotificationTests(unittest.TestCase):
         key = root / "private.pem"
         key.write_text("test key; no network")
         env = patch.dict("os.environ", PUSH_PUBLIC_KEY=b64(b"\x04" + b"x" * 64), PUSH_PRIVATE_KEY_FILE=str(key),
-                         PUSH_PYTHON="test", PUSH_SUBJECT="mailto:house@example.test")
+                         PUSH_PYTHON="test", PUSH_SUBJECT="mailto:house@example.test", PUSH_SIGNER_URL="")
         env.start()
         self.addCleanup(env.stop)
         server.init()

@@ -62,7 +62,8 @@ class PushHelperTests(unittest.TestCase):
             response.status_code = code
             response._content = b""
             output = io.StringIO()
-            with patch.dict(os.environ, PUSH_PRIVATE_KEY_FILE=str(self.keyfile), PUSH_SUBJECT="mailto:house@example.test"), \
+            with patch.dict(os.environ, PUSH_PRIVATE_KEY_FILE=str(self.keyfile), PUSH_SUBJECT="mailto:house@example.test",
+                            PUSH_SIGNER_URL=""), \
                     patch.object(sys, "stdin", io.StringIO(json.dumps({"targets": {"0": subscription}, "payload": payload}))), \
                     patch("requests.post", return_value=response) as post, contextlib.redirect_stdout(output):
                 self.sender.main()
@@ -115,6 +116,14 @@ class PushHelperTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue()), {"results": {"0": "sent", "1": "failed"}})
         self.assertEqual(post.call_count, 1)
         self.assertNotIn(b"Comet", bytes(post.call_args.kwargs["data"]))
+        # A signer anywhere but this machine is refused, even with a key file also configured.
+        for url in ("http://example.test:8643", "https://127.0.0.1:8643", environment["PUSH_SIGNER_URL"] + "/x"):
+            with self.subTest(url=url), patch.dict(os.environ, PUSH_SIGNER_URL=url, PUSH_PRIVATE_KEY_FILE=str(self.keyfile),
+                                                   PUSH_SUBJECT="mailto:house@example.test"), \
+                    patch.object(sys, "stdin", io.StringIO(json.dumps({"targets": targets, "payload": {}}))), \
+                    patch("requests.post", return_value=response) as refused, self.assertRaises(ValueError):
+                self.sender.main()
+            self.assertEqual(refused.call_count, 0)
         header = post.call_args.kwargs["headers"]["Authorization"]
         token, public = header[len("vapid t="):].split(", k=")
         self.assertEqual(public, signer.public)

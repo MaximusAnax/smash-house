@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import re
 import sys
 from urllib.parse import urlencode, urlsplit
 from urllib.request import ProxyHandler, build_opener
@@ -23,6 +24,8 @@ def main():
     logging.disable(logging.CRITICAL)
     body = json.load(sys.stdin)
     signer = os.environ.get("PUSH_SIGNER_URL", "")
+    if signer and not re.fullmatch(r"http://127\.0\.0\.1:\d{2,5}", signer):
+        raise ValueError("PUSH_SIGNER_URL must be a signer on this machine")
     results, cache = {}, {}
     for token, subscription in body["targets"].items():
         try:
