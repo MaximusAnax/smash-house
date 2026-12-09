@@ -123,5 +123,63 @@ class ObsHelperTests(unittest.TestCase):
         self.client.start_stream.assert_not_called()
 
 
+class ObsCheckTests(unittest.TestCase):
+    def setUp(self):
+        self.module = tool("obs_check")
+        self.client = MagicMock()
+        self.client.__enter__.return_value = self.client
+        self.client.get_version.return_value = SimpleNamespace(obs_version="1", obs_web_socket_version="5")
+        self.client.get_stream_status.return_value = SimpleNamespace(output_active=False)
+        self.client.get_record_status.return_value = SimpleNamespace(output_active=False)
+        self.client.get_input_mute.return_value = SimpleNamespace(input_muted=False)
+        self.frames = []
+
+        def events(**_):
+            client = MagicMock()
+            client.callback.register.side_effect = lambda fn: [fn(SimpleNamespace(inputs=frame)) for frame in self.frames]
+            return client
+
+        package = SimpleNamespace(ReqClient=MagicMock(return_value=self.client), EventClient=events,
+                                  Subs=SimpleNamespace(INPUTVOLUMEMETERS=1))
+        for mocked in (patch.dict(sys.modules, {"obsws_python": package}),
+                       patch.object(self.module.getpass, "getpass", return_value="secret"),
+                       patch.object(self.module.time, "sleep")):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def run_tool(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["obs_check"]), contextlib.redirect_stdout(output), \
+                contextlib.redirect_stderr(errors):
+            status = self.module.main()
+        return status, json.loads(output.getvalue()), errors.getvalue()
+
+    def test_game_audio_on_the_capture_card_passes(self):
+        self.frames = [[{"inputName": "Card Audio", "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}],
+                       [{"inputName": "Card Audio", "inputLevelsMul": [[0.1, 0.25, 0.25], [0.1, 0.2, 0.2]]}]]
+        status, report, errors = self.run_tool()
+        self.assertEqual(status, 0)
+        self.assertTrue(report["audio_heard"])
+        self.assertEqual(report["audio"], [{"input": "Card Audio", "muted": False, "peak_db": -12.0, "silent": False}])
+        self.assertEqual(errors, "")
+
+    def test_an_input_that_macos_blocked_is_reported_as_silence(self):
+        self.frames = [[{"inputName": "Card Audio", "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]]
+        status, report, errors = self.run_tool()
+        self.assertEqual(status, 1)
+        self.assertFalse(report["audio_heard"])
+        self.assertIsNone(report["audio"][0]["peak_db"])
+        self.assertIn("Microphone", errors)
+        self.assertNotIn("secret", errors)
+
+    def test_a_muted_input_or_no_audio_input_does_not_count(self):
+        self.frames = [[{"inputName": "Card Audio", "inputLevelsMul": [[0.5, 0.5, 0.5]]}]]
+        self.client.get_input_mute.return_value = SimpleNamespace(input_muted=True)
+        self.assertEqual(self.run_tool()[0], 1)
+        self.frames = []
+        status, report, _ = self.run_tool()
+        self.assertEqual((status, report["audio"]), (1, []))
+
+
 if __name__ == "__main__":
     unittest.main()
