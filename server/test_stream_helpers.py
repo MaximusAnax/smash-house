@@ -80,6 +80,7 @@ class ObsHelperTests(unittest.TestCase):
         self.client.__enter__.return_value = self.client
         self.client.get_stream_status.return_value = SimpleNamespace(output_active=True, output_reconnecting=False)
         self.client.get_record_status.return_value = SimpleNamespace(output_active=False)
+        self.client.get_profile_parameter.return_value = SimpleNamespace(parameter_value=None)
         package = SimpleNamespace(ReqClient=MagicMock(return_value=self.client))
         mocked = patch.dict(sys.modules, {"obsws_python": package})
         mocked.start()
@@ -87,6 +88,9 @@ class ObsHelperTests(unittest.TestCase):
         environment = patch.dict("os.environ", {"OBS_WEBSOCKET_PASSWORD": "secret", "OBS_CAPTURE_SOURCE": "Switch Capture"})
         environment.start()
         self.addCleanup(environment.stop)
+        sleeping = patch.object(self.module.time, "sleep")
+        sleeping.start()
+        self.addCleanup(sleeping.stop)
 
     def run_tool(self, action, body=None):
         output = io.StringIO()
@@ -121,6 +125,55 @@ class ObsHelperTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.run_tool("start")[0], 1)
         self.client.start_stream.assert_not_called()
+
+    def test_start_waits_until_obs_is_really_streaming(self):
+        idle = SimpleNamespace(output_active=False, output_reconnecting=False)
+        live = SimpleNamespace(output_active=True, output_reconnecting=False)
+        self.client.get_stream_status.side_effect = [idle, idle, live, live]
+        status, text = self.run_tool("start")
+        self.assertEqual(status, 0)
+        self.assertTrue(json.loads(text)["active"])
+        self.client.start_stream.assert_called_once()
+
+    def test_start_reports_obs_that_accepts_the_request_but_never_streams(self):
+        self.client.get_stream_status.return_value.output_active = False
+        with contextlib.redirect_stderr(io.StringIO()):
+            status, text = self.run_tool("start")
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(text), {"reason": "obs_not_started"})
+        self.client.start_stream.assert_called_once()
+
+    def test_a_connected_obs_account_stops_configure_and_start_before_any_change(self):
+        self.client.get_stream_status.return_value.output_active = False
+        self.client.get_profile_parameter.return_value = SimpleNamespace(parameter_value="YouTube - RTMPS")
+        for action in ("configure", "start"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                status, text = self.run_tool(action, {"server": "rtmps://example.test", "key": "stream-secret"})
+            self.assertEqual(status, 1)
+            self.assertEqual(json.loads(text), {"reason": "obs_account"})
+        self.client.get_profile_parameter.assert_called_with("Auth", "Type")
+        self.client.send.assert_not_called()
+        self.client.start_stream.assert_not_called()
+
+
+class HelperReasonTests(unittest.TestCase):
+    def run_helper(self, stdout):
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import broadcast
+        done = SimpleNamespace(returncode=1, stdout=stdout, stderr="private detail")
+        with patch.dict("os.environ", {"OBS_PYTHON": "python"}), patch.object(
+                broadcast.subprocess, "run", return_value=done), self.assertRaises(broadcast.BroadcastError) as caught:
+            broadcast.output("start")
+        return caught.exception.message
+
+    def test_a_named_obs_failure_tells_the_page_what_to_do(self):
+        self.assertIn("Disconnect Account", self.run_helper('{"reason": "obs_account"}'))
+        self.assertIn("did not start streaming", self.run_helper('{"reason": "obs_not_started"}'))
+
+    def test_an_unknown_reason_keeps_the_fixed_generic_error(self):
+        for stdout in ('{"reason": "private detail"}', '{"reason": ["obs_account"]}', "not json"):
+            message = self.run_helper(stdout)
+            self.assertEqual(message, "OBS could not complete the request. Check the Mac mini setup.")
 
 
 if __name__ == "__main__":
