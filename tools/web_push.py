@@ -14,7 +14,8 @@ def main():
         try:
             webpush(subscription_info=subscription, data=json.dumps(body["payload"]),
                     vapid_private_key=os.environ["PUSH_PRIVATE_KEY_FILE"],
-                    vapid_claims={"sub": os.environ["PUSH_SUBJECT"]}, ttl=120, timeout=5)
+                    vapid_claims={"sub": os.environ["PUSH_SUBJECT"]}, ttl=120, timeout=5,
+                    headers={"Urgency": "high"})
             results[token] = "sent"
         except WebPushException as error:
             status = getattr(error.response, "status_code", None)

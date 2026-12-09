@@ -68,6 +68,7 @@ class PushHelperTests(unittest.TestCase):
                 self.sender.main()
             self.assertEqual(json.loads(output.getvalue()), {"results": {"0": expected}})
             self.assertEqual(post.call_args.kwargs["timeout"], 5)
+            self.assertEqual(post.call_args.kwargs["headers"]["Urgency"], "high")
             encrypted = post.call_args.kwargs["data"]
             self.assertNotIn(b"Comet", bytes(encrypted))
 

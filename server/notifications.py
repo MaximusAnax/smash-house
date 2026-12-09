@@ -48,6 +48,7 @@ def endpoint_ok(value):
         url = urlsplit(value)
         host = url.hostname or ""
         allowed = host in ("fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com")
+        allowed = allowed or (host.endswith(".push.apple.com") and host != ".push.apple.com")
         allowed = allowed or (host.endswith(".notify.windows.com") and host != ".notify.windows.com")
         return (allowed and url.scheme == "https" and url.port in (None, 443)
                 and not url.username and not url.password and not url.fragment and url.path not in ("", "/"))

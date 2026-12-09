@@ -64,8 +64,10 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(self.count("push_subscriptions"), 0)
 
     def test_arbitrary_hosts_credentials_ports_and_malformed_keys_are_rejected(self):
+        self.assertTrue(notifications.endpoint_ok("https://web-alt.push.apple.com/test-device"))
         for endpoint in ("http://web.push.apple.com/test", "https://127.0.0.1/test", "https://example.test/test",
                          "https://web.push.apple.com.evil.test/test", "https://user@web.push.apple.com/test",
+                         "https://web-alt.push.apple.com.evil.test/test",
                          "https://web.push.apple.com:8000/test", "https://web.push.apple.com/test#fragment"):
             with self.subTest(endpoint=endpoint), self.assertRaises(notifications.NotificationError):
                 notifications.command(self.conn, {"action": "subscribe", "subscription": {**self.subscription, "endpoint": endpoint}})
