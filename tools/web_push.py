@@ -3,15 +3,34 @@ import json
 import logging
 import os
 import sys
+from urllib.parse import urlencode, urlsplit
+from urllib.request import ProxyHandler, build_opener
+
+
+def signed(base, endpoint, cache):
+    """Ask the local signer for this push service's header. The key itself never comes here."""
+    url = urlsplit(endpoint)
+    audience = url.scheme + "://" + url.netloc
+    if audience not in cache:
+        opener = build_opener(ProxyHandler({}))
+        with opener.open(base.rstrip("/") + "/sign?" + urlencode({"aud": audience}), timeout=3) as response:
+            cache[audience] = json.load(response)["authorization"]
+    return cache[audience]
 
 
 def main():
     from pywebpush import webpush, WebPushException
     logging.disable(logging.CRITICAL)
     body = json.load(sys.stdin)
-    results = {}
+    signer = os.environ.get("PUSH_SIGNER_URL", "")
+    results, cache = {}, {}
     for token, subscription in body["targets"].items():
         try:
+            if signer:
+                webpush(subscription_info=subscription, data=json.dumps(body["payload"]), ttl=120, timeout=5,
+                        headers={"Urgency": "high", "Authorization": signed(signer, subscription["endpoint"], cache)})
+                results[token] = "sent"
+                continue
             webpush(subscription_info=subscription, data=json.dumps(body["payload"]),
                     vapid_private_key=os.environ["PUSH_PRIVATE_KEY_FILE"],
                     vapid_claims={"sub": os.environ["PUSH_SUBJECT"]}, ttl=120, timeout=5,

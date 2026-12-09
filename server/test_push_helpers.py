@@ -72,6 +72,60 @@ class PushHelperTests(unittest.TestCase):
             encrypted = post.call_args.kwargs["data"]
             self.assertNotIn(b"Comet", bytes(encrypted))
 
+    def test_signer_route_sends_with_a_verifiable_header_and_no_key_here(self):
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+        from http.server import ThreadingHTTPServer
+        import requests
+        import threading
+        signer_tool = tool("push_signer")
+        private = ec.generate_private_key(ec.SECP256R1())
+        pem = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                    serialization.NoEncryption()).decode()
+        der = base64.b64encode(private.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                                                     serialization.NoEncryption())).decode()
+        signer = signer_tool.Signer(der, "mailto:house@example.test")
+        self.assertEqual(signer.public, signer_tool.Signer(pem, "mailto:house@example.test").public)
+        with self.assertRaises(ValueError):
+            signer_tool.Signer(pem, "house@example.test")
+        for audience in ("http://web.push.apple.com", "https://example.test", "https://web.push.apple.com/path",
+                         "https://web.push.apple.com.evil.test", "https://user@web.push.apple.com", "https://127.0.0.1"):
+            self.assertFalse(signer_tool.audience_ok(audience), audience)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), signer_tool.handler(signer))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        device = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        b64 = lambda value: base64.urlsafe_b64encode(value).decode().rstrip("=")
+        unb64 = lambda value: base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        targets = {"0": {"endpoint": "https://web.push.apple.com/test-device", "keys": {"p256dh": b64(device), "auth": b64(os.urandom(16))}},
+                   "1": {"endpoint": "https://example.test/not-a-push-service", "keys": {"p256dh": b64(device), "auth": b64(os.urandom(16))}}}
+        response = requests.Response()
+        response.status_code = 201
+        response._content = b""
+        output = io.StringIO()
+        environment = {key: value for key, value in os.environ.items() if key not in ("PUSH_PRIVATE_KEY_FILE", "PUSH_SUBJECT")}
+        environment["PUSH_SIGNER_URL"] = "http://127.0.0.1:%d" % httpd.server_address[1]
+        with patch.dict(os.environ, environment, clear=True), \
+                patch.object(sys, "stdin", io.StringIO(json.dumps({"targets": targets, "payload": {"body": "Comet vs. Quill"}}))), \
+                patch("requests.post", return_value=response) as post, contextlib.redirect_stdout(output):
+            self.sender.main()
+        self.assertEqual(json.loads(output.getvalue()), {"results": {"0": "sent", "1": "failed"}})
+        self.assertEqual(post.call_count, 1)
+        self.assertNotIn(b"Comet", bytes(post.call_args.kwargs["data"]))
+        header = post.call_args.kwargs["headers"]["Authorization"]
+        token, public = header[len("vapid t="):].split(", k=")
+        self.assertEqual(public, signer.public)
+        head, claims, signature = token.split(".")
+        claims = json.loads(unb64(claims))
+        self.assertEqual((claims["aud"], claims["sub"]), ("https://web.push.apple.com", "mailto:house@example.test"))
+        self.assertLessEqual(claims["exp"] - __import__("time").time(), 86400)
+        raw = unb64(signature)
+        private.public_key().verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")),
+                                    (head + "." + token.split(".")[1]).encode(), ec.ECDSA(hashes.SHA256()))
+
 
 if __name__ == "__main__":
     unittest.main()
