@@ -58,6 +58,7 @@
   let boardPrev = false;
   let streamTimer = null;
   let streamBusy = false;
+  const historyTabs = new Map();
   let camera = null;       // the live camera stream while scanning
   const pushWorker = "serviceWorker" in navigator && window.isSecureContext
     ? navigator.serviceWorker.register(new URL("./sw.js", location.href)).catch(() => null) : Promise.resolve(null);
@@ -77,6 +78,7 @@
 
   // ---------- drawing helpers: icons, avatars, league emblems, progress ring ----------
   const ICONS = {
+    play: '<path d="m8 5 11 7-11 7z"/>',
     crown: '<path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
     trophy: '<path d="M8 4h8v5a4 4 0 0 1-8 0z"/><path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4M12 13v4M8 20h8"/>',
     camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
@@ -578,20 +580,28 @@
       const end = Number.isInteger(match.replay_end_s) ? match.replay_end_s : null;
       const range = valid && start !== null && end !== null && end > start;
       const id = "history-" + match.id;
-      return `<section class="card" data-challenge-history><h3>${esc(match.p1)} vs. ${esc(match.p2)}</h3>
-        <div role="tablist" aria-label="Challenge details">
-          <button class="btn quiet" role="tab" id="${id}-result-tab" aria-selected="true" aria-controls="${id}-result" data-replay-tab>Results</button>
-          <button class="btn quiet" role="tab" id="${id}-replay-tab" aria-selected="false" aria-controls="${id}-replay" data-replay-tab>Replay</button>
+      const replay = historyTabs.get(match.id) === "replay";
+      const duration = match.result?.duration_s;
+      return `<section class="card challenge-history" data-challenge-history="${esc(match.id)}">
+        <header class="history-heading"><div><span class="history-eyebrow">House challenge</span>
+          <h3>${esc(match.p1)} <span>vs.</span> ${esc(match.p2)}</h3></div>
+          <span class="history-status">${match.game_id ? "Final" : match.status === "cancelled" ? "Cancelled" : "Needs review"}</span></header>
+        <div class="history-tabs" role="tablist" aria-label="${esc(match.p1)} vs. ${esc(match.p2)} details">
+          <button role="tab" id="${id}-result-tab" aria-selected="${!replay}" tabindex="${replay ? -1 : 0}" aria-controls="${id}-result" data-replay-tab="result">${icon("flag")}Results</button>
+          <button role="tab" id="${id}-replay-tab" aria-selected="${replay}" tabindex="${replay ? 0 : -1}" aria-controls="${id}-replay" data-replay-tab="replay">${icon("play")}Replay</button>
         </div>
-        <div role="tabpanel" id="${id}-result" aria-labelledby="${id}-result-tab">
-          ${match.game_id ? `<p>${esc(match.result?.winner || "Winner")} won${match.result?.stocks ? " · " + stocksText(match.result.stocks) : ""}.</p><a class="btn" href="#/game/${match.game_id}">View result</a>` : `<p>${match.status === "cancelled" ? "Challenge cancelled." : "Result needs review."}</p>`}
+        <div class="history-panel" role="tabpanel" tabindex="0" id="${id}-result" aria-labelledby="${id}-result-tab" ${replay ? "hidden" : ""}>
+          ${match.game_id ? `<div class="history-winner">${icon("crown")}<div><span class="history-eyebrow">Winner</span><strong>${esc(match.result?.winner || "Winner")}</strong></div></div>
+            <dl class="history-stats"><div><dt>Stocks remaining</dt><dd>${match.result?.stocks || "—"}</dd></div><div><dt>Match length</dt><dd>${mmss(duration) || "—"}</dd></div></dl>
+            <a class="history-action" href="#/game/${match.game_id}">Full match result ${icon("chev")}</a>`
+            : `<p class="history-empty">${match.status === "cancelled" ? "This challenge was cancelled. No result was logged." : "Review the result to finish this challenge."}</p>`}
         </div>
-        <div role="tabpanel" id="${id}-replay" aria-labelledby="${id}-replay-tab" hidden>
-          ${range ? `<p>House stream segment: ${mmss(start) || "0:00"}–${mmss(end)}.</p>
+        <div class="history-panel" role="tabpanel" tabindex="0" id="${id}-replay" aria-labelledby="${id}-replay-tab" ${replay ? "" : "hidden"}>
+          ${range ? `<div class="history-replay-meta"><span>Match replay</span><span class="history-range">${mmss(start) || "0:00"} – ${mmss(end)}</span></div>
             <iframe class="match-video" title="${esc(match.p1)} vs. ${esc(match.p2)} replay" allowfullscreen loading="lazy"
-              src="https://www.youtube-nocookie.com/embed/${match.youtube_id}?start=${start}&amp;end=${end}"></iframe>
-            <a href="https://www.youtube.com/watch?v=${match.youtube_id}&amp;t=${start}s" target="_blank" rel="noopener">Open replay on YouTube</a>
-            <p class="muted small">A timestamped section of the house stream, not a separate uploaded video. Timing is approximate; playback depends on YouTube DVR and archive processing. Use YouTube Studio → Create highlight to save a separate video.</p>` : '<p>Replay timing is unavailable for this challenge.</p>'}
+              ${replay ? "src" : "data-replay-src"}="https://www.youtube-nocookie.com/embed/${match.youtube_id}?start=${start}&amp;end=${end}"></iframe>
+            <a class="history-action" href="https://www.youtube.com/watch?v=${match.youtube_id}&amp;t=${start}s" target="_blank" rel="noopener">Watch on YouTube ${icon("chev")}</a>
+            <details class="history-replay-note"><summary>About this replay</summary><p>This plays the match's section of the house stream. Timing is approximate, and YouTube may need time to make the replay available.</p></details>` : '<p class="history-empty">Replay timing is unavailable for this challenge.</p>'}
         </div></section>`;
     }).join("")}`;
   }
@@ -639,11 +649,33 @@
       <p><a href="#/players">Players</a></p>`;
     app.querySelectorAll("[data-stream]").forEach((button) =>
       button.addEventListener("click", () => streamCommand(button.dataset.stream)));
-    app.querySelectorAll("[data-replay-tab]").forEach((button) => button.addEventListener("click", () => {
-      const box = button.closest("[data-challenge-history]");
-      box.querySelectorAll("[role=tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab === button)));
-      box.querySelectorAll("[role=tabpanel]").forEach((panel) => { panel.hidden = panel.id !== button.getAttribute("aria-controls"); });
-    }));
+    app.querySelectorAll("[data-replay-tab]").forEach((button) => {
+      const activate = (target) => {
+        const box = target.closest("[data-challenge-history]");
+        historyTabs.set(box.dataset.challengeHistory, target.dataset.replayTab);
+        box.querySelectorAll("[role=tab]").forEach((tab) => {
+          tab.setAttribute("aria-selected", String(tab === target));
+          tab.tabIndex = tab === target ? 0 : -1;
+        });
+        box.querySelectorAll("[role=tabpanel]").forEach((panel) => {
+          panel.hidden = panel.id !== target.getAttribute("aria-controls");
+          if (!panel.hidden) panel.querySelectorAll("[data-replay-src]").forEach((frame) => {
+            frame.src = frame.dataset.replaySrc;
+            delete frame.dataset.replaySrc;
+          });
+        });
+      };
+      button.addEventListener("click", () => activate(button));
+      button.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const tabs = [...button.parentElement.querySelectorAll("[role=tab]")];
+        const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs[tabs.length - 1]
+          : tabs[(tabs.indexOf(button) + (event.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+        activate(next);
+        next.focus();
+      });
+    });
     const result = document.getElementById("stream-result");
     if (result) result.addEventListener("click", () => {
       const fields = match.suggested_result || {};
