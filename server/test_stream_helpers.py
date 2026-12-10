@@ -147,9 +147,9 @@ class ObsCheckTests(unittest.TestCase):
             mocked.start()
             self.addCleanup(mocked.stop)
 
-    def run_tool(self):
+    def run_tool(self, *arguments):
         output, errors = io.StringIO(), io.StringIO()
-        with patch.object(sys, "argv", ["obs_check"]), contextlib.redirect_stdout(output), \
+        with patch.object(sys, "argv", ["obs_check", *arguments]), contextlib.redirect_stdout(output), \
                 contextlib.redirect_stderr(errors):
             status = self.module.main()
         return status, json.loads(output.getvalue()), errors.getvalue()
@@ -161,7 +161,46 @@ class ObsCheckTests(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertTrue(report["audio_heard"])
         self.assertEqual(report["audio"], [{"input": "Card Audio", "muted": False, "peak_db": -12.0, "silent": False}])
+        self.assertEqual(report["audio_source"], "Card Audio")
         self.assertEqual(errors, "")
+
+    def test_a_source_with_its_volume_at_zero_is_silent_whatever_its_raw_peak(self):
+        # OBS sends [magnitude, peak after the fader, peak before the fader] per channel.
+        self.frames = [[{"inputName": "Card Audio", "inputLevelsMul": [[0, 0, 0.5], [0, 0, 0.5]]}]]
+        status, report, errors = self.run_tool()
+        self.assertEqual(status, 1)
+        self.assertFalse(report["audio_heard"])
+        self.assertIsNone(report["audio"][0]["peak_db"])
+        self.assertIn("volume is up", errors)
+
+    def test_a_live_microphone_does_not_stand_in_for_silent_game_audio(self):
+        self.frames = [[{"inputName": "Mic", "inputLevelsMul": [[0.3, 0.5, 0.5]]},
+                        {"inputName": "Switch Audio", "inputLevelsMul": [[0.0, 0.0, 0.0]]}]]
+        status, report, errors = self.run_tool("--source", "Switch Audio")
+        self.assertEqual((status, report["audio_heard"], report["audio_source"]), (1, False, "Switch Audio"))
+        self.assertIn("Microphone", errors)
+        self.assertEqual([row["silent"] for row in report["audio"]], [False, True])
+
+    def test_the_named_source_passes_when_it_has_sound(self):
+        self.frames = [[{"inputName": "Mic", "inputLevelsMul": [[0.0, 0.0, 0.0]]},
+                        {"inputName": "Switch Audio", "inputLevelsMul": [[0.1, 0.25, 0.25]]}]]
+        status, report, errors = self.run_tool("--source", "Switch Audio")
+        self.assertEqual((status, report["audio_heard"], errors), (0, True, ""))
+
+    def test_several_inputs_and_no_named_source_fails_and_lists_them(self):
+        self.frames = [[{"inputName": "Mic", "inputLevelsMul": [[0.3, 0.5, 0.5]]},
+                        {"inputName": "Switch Audio", "inputLevelsMul": [[0.3, 0.5, 0.5]]}]]
+        status, report, errors = self.run_tool()
+        self.assertEqual((status, report["audio_heard"], report["audio_source"]), (1, False, None))
+        self.assertIn("--source", errors)
+        self.assertIn("Mic, Switch Audio", errors)
+
+    def test_a_named_source_that_obs_does_not_have_fails_and_lists_what_it_has(self):
+        self.frames = [[{"inputName": "Mic", "inputLevelsMul": [[0.3, 0.5, 0.5]]}]]
+        status, report, errors = self.run_tool("--source", "Switch Audio")
+        self.assertEqual((status, report["audio_heard"]), (1, False))
+        self.assertIn("no audio input named 'Switch Audio'", errors)
+        self.assertIn("Mic", errors)
 
     def test_an_input_that_macos_blocked_is_reported_as_silence(self):
         self.frames = [[{"inputName": "Card Audio", "inputLevelsMul": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}]]
