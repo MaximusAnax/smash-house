@@ -424,7 +424,7 @@
   function drawChallengeAlert() {
     const box = document.getElementById("challenge-alert");
     const match = state?.broadcast;
-    const active = match && ["creating", "starting", "waiting", "live"].includes(match.status);
+    const active = match && match.mode !== "manual" && ["creating", "starting", "waiting", "live"].includes(match.status);
     box.hidden = !active;
     const signature = active ? match.id + ":" + match.status + ":" + match.p1 + ":" + match.p2 + ":" + alertOffline : "";
     if (box.dataset.match === signature) return;
@@ -518,7 +518,7 @@
     if (!me()) { location.hash = "#/me"; return; }
     if (needCode()) return;
     chrome("players");
-    if (challengeActive()) {
+    if (challengeActive() && state.broadcast.mode !== "manual") {
       app.innerHTML = `<h1>Challenge</h1><p>${esc(state.broadcast.p1)} and ${esc(state.broadcast.p2)} have the current match.</p>
         <a class="btn go" href="#/stream">Open House stream</a>`;
       return;
@@ -530,7 +530,7 @@
         <label for="opponent">Choose a player</label>
         <select id="opponent" required><option value="">Choose a player</option>${opponents.map((player) =>
           `<option value="${esc(player.tag)}" ${pending && same(pending.p2, player.tag) ? "selected" : ""}>${esc(player.tag)}</option>`).join("")}</select>
-        <p>The stream starts when you create the challenge. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
+        <p>Creating a challenge ends any manual house stream and starts a new stream for this match. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
         ${!state.config.stream_controls ? '<p class="note">The Mac mini needs its YouTube and results-reader setup before challenges can go live.</p>' : ""}
         <p class="error" id="challenge-error" role="alert"></p>
         <button class="btn go" type="submit" ${!state.config.stream_controls || !opponents.length ? "disabled" : ""}>Challenge player</button>
@@ -570,14 +570,15 @@
   function renderStream() {
     chrome("stream");
     const match = state.broadcast;
-    if (match) document.title = match.p1 + " vs. " + match.p2 + " | Smash House";
+    const manual = match?.mode === "manual";
+    if (match) document.title = (manual ? "House stream" : match.p1 + " vs. " + match.p2) + " | Smash House";
     const labels = { creating: "Preparing your YouTube broadcast", starting: "Starting the stream",
       waiting: "Waiting for YouTube", live: "Live", stopping: "Saving the replay and result",
       needs_result: "Replay saved · result needs review", ended: "Match finished", cancelled: "Challenge cancelled" };
-    const participant = match && (same(me(), match.p1) || same(me(), match.p2));
+    const participant = match && (manual || same(me(), match.p1) || same(me(), match.p2));
     const canControl = participant && store.get("code", "") && challengeActive();
-    app.innerHTML = `<h1>${match ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
-      ${match ? `<p role="status">${labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
+    app.innerHTML = `<h1>${match && !manual ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
+      ${match ? `<p role="status">${manual && match.status === "ended" ? "Stream ended · replay saved" : manual && match.status === "stopping" ? "Ending stream and saving replay" : labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
       ${match?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id) && match.status !== "cancelled" ? `
         <div class="stream-layout"><section aria-label="Match video"><iframe class="match-video" title="House match" allowfullscreen
           src="https://www.youtube-nocookie.com/embed/${match.youtube_id}"></iframe>
@@ -590,16 +591,19 @@
           <a class="btn quiet" href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Open YouTube chat</a>
         </section>` : ""}</div>` : ""}
       ${match?.error ? `<p class="note" role="status">${esc(match.error)}</p>` : ""}
-      ${match?.status === "live" ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
+      ${match?.status === "live" && !manual ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
       <p class="error" id="stream-error" role="alert"></p>
       ${canControl ? `
         ${match.error ? '<button class="btn" data-stream="retry">Retry connection</button>' : ""}
-        ${["starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">Finish manually</button>' : ""}
+        ${["creating", "starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">End stream</button>' : ""}
         ${match.status === "needs_result" ? '<button class="btn go" id="stream-result">Review result</button>' : ""}
-        <p><button class="btn quiet" data-stream="cancel">Cancel challenge</button></p>` : ""}
+        ${!manual ? '<p><button class="btn quiet" data-stream="cancel">Cancel challenge</button></p>' : ""}` : ""}
       ${participant && !store.get("code", "") && challengeActive() ? '<a class="btn" href="#/stream/manage">Manage match</a>' : ""}
       ${match?.game_id ? `<p><a class="btn go" href="#/game/${match.game_id}">View result</a></p>` : ""}
-      ${!challengeActive() ? '<p><a class="btn" href="#/challenge">Challenge a player</a></p>' : ""}
+      ${!challengeActive() || manual ? '<p><a class="btn" href="#/challenge">Challenge a player</a></p>' : ""}
+      ${!challengeActive() && state.config.stream_controls ? '<button class="btn go" data-stream="go_live">Go live</button><p>Stream freely until you choose End stream. Starting a challenge ends this stream and opens a separate match stream.</p>' : ""}
+      ${manual && challengeActive() ? '<p>This stream stays live until you end it or someone starts a challenge.</p>' : ""}
+      ${match?.pending_challenge ? `<p role="status">Saving this stream, then starting ${esc(match.pending_challenge.p1)} vs. ${esc(match.pending_challenge.p2)}.</p>` : ""}
       <p><a href="#/players">Players</a></p>`;
     app.querySelectorAll("[data-stream]").forEach((button) =>
       button.addEventListener("click", () => streamCommand(button.dataset.stream)));
@@ -619,7 +623,7 @@
     if (!location.hash.startsWith("#/stream")) return;
     const viewKey = (match) => { const { changed_at, ...view } = match || {}; return JSON.stringify(view); };
     const previous = viewKey(state.broadcast);
-    const participant = state.broadcast && (same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
+    const participant = state.broadcast && (state.broadcast.mode === "manual" || same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
     if (participant && store.get("code", "")) {
       const out = await api("/broadcast", { action: "status" }).catch(() => null);
       if (out) {
@@ -637,12 +641,19 @@
   }
 
   async function streamCommand(action) {
+    if (needCode()) return;
     if (streamBusy) return;
     streamBusy = true;
     clearTimeout(streamTimer);
     app.querySelectorAll("[data-stream]").forEach((button) => { button.disabled = true; });
     try {
-      const out = await api("/broadcast", { action, challenge_id: state.broadcast?.id });
+      let client_id = store.get("manual-stream-request", "");
+      if (action === "go_live" && !client_id) {
+        client_id = crypto.randomUUID();
+        store.set("manual-stream-request", client_id);
+      }
+      const out = await api("/broadcast", { action, client_id, challenge_id: state.broadcast?.id });
+      if (action === "go_live") store.del("manual-stream-request");
       setBroadcast(out.broadcast);
       if (location.hash.startsWith("#/stream")) renderStream();
     } catch (error) {

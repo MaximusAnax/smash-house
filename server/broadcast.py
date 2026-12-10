@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS challenges (
   error TEXT, last_attempt REAL NOT NULL DEFAULT 0,
   seen_play INTEGER NOT NULL DEFAULT 0, candidate TEXT, candidate_count INTEGER NOT NULL DEFAULT 0,
   result_json TEXT, finish_kind TEXT, stopped_at REAL);
+CREATE TABLE IF NOT EXISTS broadcast_modes (id TEXT PRIMARY KEY, mode TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS pending_challenge (slot INTEGER PRIMARY KEY CHECK(slot=1), body TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_challenge ON challenges ((1))
   WHERE status NOT IN ('ended', 'cancelled');
 """
@@ -39,7 +41,12 @@ def enabled():
 
 def latest(conn):
     row = conn.execute("SELECT * FROM challenges ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    match = dict(row)
+    mode = conn.execute("SELECT mode FROM broadcast_modes WHERE id=?", (match["id"],)).fetchone()
+    match["mode"] = mode[0] if mode else "challenge"
+    return match
 
 
 def current(conn):
@@ -47,9 +54,13 @@ def current(conn):
     if not match:
         return None
     public = {key: match[key] for key in (
-        "id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at")}
+        "id", "mode", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at")}
     if match["status"] == "needs_result" and match["result_json"]:
         public["suggested_result"] = json.loads(match["result_json"])
+    pending = conn.execute("SELECT body FROM pending_challenge WHERE slot=1").fetchone()
+    if pending:
+        request = json.loads(pending[0])
+        public["pending_challenge"] = {k: request[k] for k in ("p1", "p2")}
     return public
 
 
@@ -108,10 +119,10 @@ def command(conn, body, clean_tag):
     action = body.get("action")
     if action == "status":
         return {"broadcast": current(conn)}
-    if action == "challenge":
+    if action in ("challenge", "go_live"):
         if not enabled():
             raise BroadcastError(503, "Automatic challenges need OBS, YouTube, and the results reader set up on the mini.")
-        p1, p2 = clean_tag(body.get("p1")), clean_tag(body.get("p2"))
+        p1, p2 = ("House", "stream") if action == "go_live" else (clean_tag(body.get("p1")), clean_tag(body.get("p2")))
         if p1.lower() == p2.lower():
             raise BroadcastError(400, "Choose another player to challenge.")
         token = body.get("client_id")
@@ -122,10 +133,25 @@ def command(conn, body, clean_tag):
             if {existing["p1"].lower(), existing["p2"].lower()} != {p1.lower(), p2.lower()}:
                 raise BroadcastError(409, "That challenge request already belongs to another pair.")
             return {"broadcast": current(conn)}
+        pending = conn.execute("SELECT body FROM pending_challenge WHERE slot=1").fetchone()
+        if pending:
+            if json.loads(pending[0]) == dict(action=action, client_id=token, p1=p1, p2=p2):
+                return {"broadcast": current(conn)}
+            raise BroadcastError(409, "A challenge is already waiting for the current stream to end.")
+        active = latest(conn)
+        if (action == "challenge" and active and active["mode"] == "manual"
+                and active["status"] not in ("ended", "cancelled")):
+            conn.execute("INSERT INTO pending_challenge VALUES (1,?)",
+                         (json.dumps(dict(action=action, client_id=token, p1=p1, p2=p2)),))
+            save(conn, active, status="stopping", finish_kind="manual", stopped_at=time.time(), error=None)
+            return {"broadcast": current(conn)}
         now = time.time()
         try:
             conn.execute("INSERT INTO challenges (id,client_id,p1,p2,status,created_at,changed_at) VALUES (?,?,?,?,?,?,?)",
                          (str(uuid.uuid4()), token, p1, p2, "creating", now, now))
+            if action == "go_live":
+                row = conn.execute("SELECT id FROM challenges WHERE client_id=?", (token,)).fetchone()
+                conn.execute("INSERT INTO broadcast_modes VALUES (?, 'manual')", (row[0],))
             conn.commit()
         except sqlite3.IntegrityError:
             conn.rollback()
@@ -224,6 +250,17 @@ def tick(conn, add_game):
     """One worker step, serialized with HTTP writes by the board's write lock."""
     match = latest(conn)
     if not match or match["status"] in ("ended", "cancelled", "needs_result"):
+        pending = conn.execute("SELECT body FROM pending_challenge WHERE slot=1").fetchone()
+        if pending and (not match or match["status"] in ("ended", "cancelled")):
+            body = json.loads(pending[0])
+            # Delete and insert in one transaction; command commits the new challenge.
+            conn.execute("DELETE FROM pending_challenge WHERE slot=1")
+            try:
+                command(conn, body, lambda tag: tag)
+            except Exception:
+                conn.rollback()
+                raise
+            return True
         return False
     now = time.time()
     delay = 15 if match["error"] else 2
@@ -272,7 +309,11 @@ def tick(conn, add_game):
             elif now - match["created_at"] > 120:
                 raise BroadcastError(503, "YouTube has not gone live yet. Check OBS and the YouTube channel.")
         elif phase == "live":
-            read_results(conn, match)
+            if match["mode"] == "manual":
+                if not output("status")["active"]:
+                    save(conn, match, status="stopping", finish_kind="manual", stopped_at=now)
+            else:
+                read_results(conn, match)
             if match["error"]:
                 save(conn, match, error=None)
         elif phase == "stopping":
@@ -292,6 +333,9 @@ def tick(conn, add_game):
                 if match["youtube_id"] and youtube("finish", match)["status"] != "complete":
                     if now - match["stopped_at"] > 90:
                         raise BroadcastError(503, "YouTube is still finishing the event. Check YouTube Studio, retry, or cancel the challenge.")
+                    return True
+                if match["mode"] == "manual":
+                    save(conn, match, status="ended", error=None)
                     return True
                 fields = json.loads(match["result_json"]) if match["result_json"] else None
                 if fields and complete_result(fields):

@@ -261,3 +261,20 @@ in the helper environment.
 Reference behavior is documented in [YouTube's broadcast lifecycle](https://developers.google.com/youtube/data/live/life-of-a-broadcast),
 [Google's desktop OAuth guide](https://developers.google.com/identity/protocols/oauth2/native-app),
 and [Google's refresh-token expiration guidance](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+## Manual house streams
+
+House stream → **Go live** starts a new unlisted YouTube broadcast without choosing
+players. The house code is required. **End stream** stops OBS and finishes the
+YouTube broadcast; its replay remains on YouTube. Manual streams do not scan
+results, log games, or send challenge notifications.
+
+Creating a challenge during a manual stream queues that challenge, stops OBS,
+and waits for YouTube to finish the manual broadcast before creating and starting
+another broadcast titled for the two players. The page shows the pending pair.
+Only one challenge can wait; competing requests are rejected. The queue survives
+server restarts. A manual session ended before it goes live may have no replay.
+
+After merging, pull the code on the Mac mini and restart the board server using
+its usual launch method. Startup creates the two new metadata/queue tables in the
+existing database automatically. No new credentials or OBS settings are needed.

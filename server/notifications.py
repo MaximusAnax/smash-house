@@ -96,7 +96,7 @@ def command(conn, body):
 
 
 def observe(conn, match):
-    if not public_config()["enabled"] or not match or match["status"] not in ("creating", "starting", "waiting", "live"):
+    if not public_config()["enabled"] or not match or match.get("mode") == "manual" or match["status"] not in ("creating", "starting", "waiting", "live"):
         return
     kind = "live" if match["status"] == "live" else "created"
     event_id = match["id"] + ":" + kind

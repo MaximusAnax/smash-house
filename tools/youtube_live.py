@@ -68,7 +68,7 @@ class YouTube:
             return self.find(body["id"])
         if action == "create":
             event = self.request("POST", "liveBroadcasts", {"part": "snippet,status,contentDetails"}, {
-                "snippet": {"title": body["p1"] + " vs. " + body["p2"],
+                "snippet": {"title": ("House stream" if body.get("mode") == "manual" else body["p1"] + " vs. " + body["p2"]),
                             "description": "Smash House challenge " + body["id"],
                             "scheduledStartTime": datetime.now(timezone.utc).isoformat()},
                 "status": {"privacyStatus": "unlisted", "selfDeclaredMadeForKids": False},
@@ -97,11 +97,17 @@ class YouTube:
         if not data.get("items"):
             if action == "cancel":
                 return {"cancelled": True}
+            if action == "finish" and body.get("mode") == "manual":
+                return {"status": "complete"}
             raise YouTubeError("The challenge's YouTube event could not be found.")
         status = data["items"][0]["status"]["lifeCycleStatus"]
         if action == "status":
             return {"status": status}
         if action == "finish":
+            if body.get("mode") == "manual" and status in ("created", "ready"):
+                # A manual session ended before ever going live has no replay to save.
+                self.request("DELETE", "liveBroadcasts", {"id": body["youtube_id"]})
+                return {"status": "complete"}
             if status == "complete":
                 return {"status": status}
             if status in ("live", "testing"):

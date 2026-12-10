@@ -120,6 +120,42 @@ class ChallengeTests(unittest.TestCase):
         self.raw = copy.deepcopy(RESULT)
         self.tick(3)  # matching stats twice, then stop and score
 
+    def manual(self):
+        return broadcast.command(self.conn, dict(action="go_live", client_id="manual-request-01"), server.clean_tag)["broadcast"]
+
+    def test_manual_stream_does_not_read_or_score_and_can_end(self):
+        match = self.manual()
+        self.assertEqual(self.manual()["id"], match["id"])
+        self.tick(3)
+        self.raw = copy.deepcopy(RESULT)
+        self.tick(6)
+        self.assertEqual(broadcast.current(self.conn)["status"], "live")
+        self.assertNotIn(("obs", "screenshot"), self.calls)
+        self.command("stop")
+        self.tick()
+        self.assertEqual(broadcast.current(self.conn)["status"], "ended")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 0)
+
+    def test_challenge_waits_for_manual_replay_then_starts_new_event(self):
+        old = self.manual()
+        self.tick(3)
+        self.challenge()
+        self.challenge()  # duplicate delivery is harmless
+        with self.assertRaises(broadcast.BroadcastError):
+            self.challenge(token="competing-request")
+        with patch.object(broadcast, "youtube", return_value={"status": "live"}):
+            self.tick()
+        self.assertEqual(broadcast.current(self.conn)["id"], old["id"])
+        self.assertEqual(len(self.events), 1)
+        self.tick(5)
+        new = broadcast.current(self.conn)
+        self.assertNotEqual(new["id"], old["id"])
+        self.assertEqual(new["mode"], "challenge")
+        self.assertEqual(new["status"], "live")
+        self.assertEqual(len(self.events), 2)
+        self.assertIn(("youtube", "finish"), self.calls)
+        self.assertNotIn(("youtube", "cancel"), self.calls)
+
     def test_idle_worker_leaves_obs_idle(self):
         self.tick(3)
         self.assertEqual(self.calls, [])
