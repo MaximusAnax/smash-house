@@ -409,6 +409,9 @@
   // match back into 'starting', or replace a new challenge with an older published one.
   function newestBroadcast(previous, next) {
     if (!previous) return next || null;
+    if (next?.revision !== undefined) {
+      return Number(next.revision) >= Number(previous.revision ?? previous.changed_at ?? 0) ? next : previous;
+    }
     if (!next || Number(previous.created_at) > Number(next.created_at)) return previous;
     if (previous.id === next.id && Number(previous.changed_at || 0) > Number(next.changed_at || 0)) return previous;
     return next;
@@ -530,7 +533,7 @@
         <label for="opponent">Choose a player</label>
         <select id="opponent" required><option value="">Choose a player</option>${opponents.map((player) =>
           `<option value="${esc(player.tag)}" ${pending && same(pending.p2, player.tag) ? "selected" : ""}>${esc(player.tag)}</option>`).join("")}</select>
-        <p>Creating a challenge ends any manual house stream and starts a new stream for this match. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
+        <p>A challenge joins the running house stream without interrupting it. The stream cannot be ended until the challenge finishes or is cancelled. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
         ${!state.config.stream_controls ? '<p class="note">The Mac mini needs its YouTube and results-reader setup before challenges can go live.</p>' : ""}
         <p class="error" id="challenge-error" role="alert"></p>
         <button class="btn go" type="submit" ${!state.config.stream_controls || !opponents.length ? "disabled" : ""}>Challenge player</button>
@@ -567,10 +570,38 @@
     });
   }
 
+  function challengeHistoryHtml(matches) {
+    if (!matches.length) return "";
+    return `<h2>Challenge results and replays</h2>${matches.map((match) => {
+      const valid = /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id || "");
+      const start = Number.isInteger(match.replay_start_s) ? match.replay_start_s : null;
+      const end = Number.isInteger(match.replay_end_s) ? match.replay_end_s : null;
+      const range = valid && start !== null && end !== null && end > start;
+      const id = "history-" + match.id;
+      return `<section class="card" data-challenge-history><h3>${esc(match.p1)} vs. ${esc(match.p2)}</h3>
+        <div role="tablist" aria-label="Challenge details">
+          <button class="btn quiet" role="tab" id="${id}-result-tab" aria-selected="true" aria-controls="${id}-result" data-replay-tab>Results</button>
+          <button class="btn quiet" role="tab" id="${id}-replay-tab" aria-selected="false" aria-controls="${id}-replay" data-replay-tab>Replay</button>
+        </div>
+        <div role="tabpanel" id="${id}-result" aria-labelledby="${id}-result-tab">
+          ${match.game_id ? `<p>${esc(match.result?.winner || "Winner")} won${match.result?.stocks ? " · " + stocksText(match.result.stocks) : ""}.</p><a class="btn" href="#/game/${match.game_id}">View result</a>` : `<p>${match.status === "cancelled" ? "Challenge cancelled." : "Result needs review."}</p>`}
+        </div>
+        <div role="tabpanel" id="${id}-replay" aria-labelledby="${id}-replay-tab" hidden>
+          ${range ? `<p>House stream segment: ${mmss(start) || "0:00"}–${mmss(end)}.</p>
+            <iframe class="match-video" title="${esc(match.p1)} vs. ${esc(match.p2)} replay" allowfullscreen loading="lazy"
+              src="https://www.youtube-nocookie.com/embed/${match.youtube_id}?start=${start}&amp;end=${end}"></iframe>
+            <a href="https://www.youtube.com/watch?v=${match.youtube_id}&amp;t=${start}s" target="_blank" rel="noopener">Open replay on YouTube</a>
+            <p class="muted small">A timestamped section of the house stream, not a separate uploaded video. Timing is approximate; playback depends on YouTube DVR and archive processing. Use YouTube Studio → Create highlight to save a separate video.</p>` : '<p>Replay timing is unavailable for this challenge.</p>'}
+        </div></section>`;
+    }).join("")}`;
+  }
+
   function renderStream() {
     chrome("stream");
     const match = state.broadcast;
     const manual = match?.mode === "manual";
+    const session = match?.house_stream;
+    const video = session || match;
     if (match) document.title = (manual ? "House stream" : match.p1 + " vs. " + match.p2) + " | Smash House";
     const labels = { creating: "Preparing your YouTube broadcast", starting: "Starting the stream",
       waiting: "Waiting for YouTube", live: "Live", stopping: "Saving the replay and result",
@@ -578,35 +609,41 @@
     const participant = match && (manual || same(me(), match.p1) || same(me(), match.p2));
     const canControl = participant && store.get("code", "") && challengeActive();
     app.innerHTML = `<h1>${match && !manual ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
-      ${match ? `<p role="status">${manual && match.status === "ended" ? "Stream ended · replay saved" : manual && match.status === "stopping" ? "Ending stream and saving replay" : labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
-      ${match?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(match.youtube_id) && match.status !== "cancelled" ? `
+      ${match ? `<p role="status">${match.parent_id && match.status === "creating" ? "Preparing challenge on the house stream" : manual && match.status === "ended" ? "Stream ended · replay saved" : manual && match.status === "stopping" ? "Ending stream and saving replay" : labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
+      ${video?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(video.youtube_id) && video.status !== "cancelled" ? `
         <div class="stream-layout"><section aria-label="Match video"><iframe class="match-video" title="House match" allowfullscreen
-          src="https://www.youtube-nocookie.com/embed/${match.youtube_id}"></iframe>
-        <p><a href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p></section>
-        ${["starting", "waiting", "live"].includes(match.status) ? `<section class="card stream-chat" aria-labelledby="chat-heading">
+          src="https://www.youtube-nocookie.com/embed/${video.youtube_id}"></iframe>
+        <p><a href="https://www.youtube.com/watch?v=${video.youtube_id}" target="_blank" rel="noopener">Watch on YouTube</a></p></section>
+        ${["starting", "waiting", "live"].includes(video.status) ? `<section class="card stream-chat" aria-labelledby="chat-heading">
           <h2 id="chat-heading">Match chat</h2><iframe class="chat-frame" title="YouTube live chat" referrerpolicy="origin"
-            src="https://www.youtube.com/live_chat?v=${match.youtube_id}&amp;embed_domain=${enc(location.hostname)}"></iframe>
+            src="https://www.youtube.com/live_chat?v=${video.youtube_id}&amp;embed_domain=${enc(location.hostname)}"></iframe>
           <p class="chat-mobile">YouTube's embedded chat is not available on mobile. Join the conversation on YouTube.</p>
           <p class="chat-help">If chat does not load, open the match on YouTube. A YouTube sign-in may be needed to post.</p>
-          <a class="btn quiet" href="https://www.youtube.com/watch?v=${match.youtube_id}" target="_blank" rel="noopener">Open YouTube chat</a>
+          <a class="btn quiet" href="https://www.youtube.com/watch?v=${video.youtube_id}" target="_blank" rel="noopener">Open YouTube chat</a>
         </section>` : ""}</div>` : ""}
       ${match?.error ? `<p class="note" role="status">${esc(match.error)}</p>` : ""}
       ${match?.status === "live" && !manual ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
       <p class="error" id="stream-error" role="alert"></p>
       ${canControl ? `
         ${match.error ? '<button class="btn" data-stream="retry">Retry connection</button>' : ""}
-        ${["creating", "starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">End stream</button>' : ""}
+        ${manual && ["creating", "starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">End stream</button>' : ""}
         ${match.status === "needs_result" ? '<button class="btn go" id="stream-result">Review result</button>' : ""}
         ${!manual ? '<p><button class="btn quiet" data-stream="cancel">Cancel challenge</button></p>' : ""}` : ""}
       ${participant && !store.get("code", "") && challengeActive() ? '<a class="btn" href="#/stream/manage">Manage match</a>' : ""}
       ${match?.game_id ? `<p><a class="btn go" href="#/game/${match.game_id}">View result</a></p>` : ""}
       ${!challengeActive() || manual ? '<p><a class="btn" href="#/challenge">Challenge a player</a></p>' : ""}
-      ${!challengeActive() && state.config.stream_controls ? '<button class="btn go" data-stream="go_live">Go live</button><p>Stream freely until you choose End stream. Starting a challenge ends this stream and opens a separate match stream.</p>' : ""}
-      ${manual && challengeActive() ? '<p>This stream stays live until you end it or someone starts a challenge.</p>' : ""}
-      ${match?.pending_challenge ? `<p role="status">Saving this stream, then starting ${esc(match.pending_challenge.p1)} vs. ${esc(match.pending_challenge.p2)}.</p>` : ""}
+      ${!challengeActive() && state.config.stream_controls ? '<button class="btn go" data-stream="go_live">Go live</button><p>Stream freely until you choose End stream. Challenges can run inside this stream without interrupting it.</p>' : ""}
+      ${manual && challengeActive() ? '<p>This stream stays live across challenges. End stream is unavailable while a challenge is active.</p>' : ""}
+      ${!manual && challengeActive() ? '<p>The stream continues throughout this challenge. Finish or cancel the challenge before ending the stream.</p>' : ""}
+      ${session ? challengeHistoryHtml(match.recent_challenges || []) : ""}
       <p><a href="#/players">Players</a></p>`;
     app.querySelectorAll("[data-stream]").forEach((button) =>
       button.addEventListener("click", () => streamCommand(button.dataset.stream)));
+    app.querySelectorAll("[data-replay-tab]").forEach((button) => button.addEventListener("click", () => {
+      const box = button.closest("[data-challenge-history]");
+      box.querySelectorAll("[role=tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab === button)));
+      box.querySelectorAll("[role=tabpanel]").forEach((panel) => { panel.hidden = panel.id !== button.getAttribute("aria-controls"); });
+    }));
     const result = document.getElementById("stream-result");
     if (result) result.addEventListener("click", () => {
       const fields = match.suggested_result || {};
@@ -621,7 +658,14 @@
 
   async function pollStream() {
     if (!location.hash.startsWith("#/stream")) return;
-    const viewKey = (match) => { const { changed_at, ...view } = match || {}; return JSON.stringify(view); };
+    const viewKey = (match) => {
+      const { changed_at, revision, house_stream, ...view } = match || {};
+      if (house_stream) {
+        const { changed_at: sessionChanged, ...sessionView } = house_stream;
+        view.house_stream = sessionView;
+      }
+      return JSON.stringify(view);
+    };
     const previous = viewKey(state.broadcast);
     const participant = state.broadcast && (state.broadcast.mode === "manual" || same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
     if (participant && store.get("code", "")) {
@@ -1143,7 +1187,7 @@
           <div class="${g.delta === null ? "muted small" : "down num"}">${g.delta === null ? "lost" : "−" + g.delta}</div></a></div>
       ${g.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(g.youtube_id) ? `<h2>Match replay</h2>
         <iframe title="Match replay" loading="lazy" style="width:100%;aspect-ratio:16/9;border:0" allowfullscreen
-          src="https://www.youtube-nocookie.com/embed/${g.youtube_id}"></iframe>
+          src="https://www.youtube-nocookie.com/embed/${g.youtube_id}${Number.isInteger(g.replay_start_s) ? "?start=" + g.replay_start_s + (Number.isInteger(g.replay_end_s) ? "&amp;end=" + g.replay_end_s : "") : ""}"></iframe>
         <a href="https://www.youtube.com/watch?v=${g.youtube_id}">Watch on YouTube</a>` : ""}
       <p class="muted small" style="text-align:center;margin-top:10px">${when(g.at)} · ${stocksText(g.stocks)}${g.duration_s ? " · out at " + mmss(g.duration_s) : ""}${g.logged_by ? " · logged by " + esc(g.logged_by) : ""}</p>
       ${frozen ? `<div class="note down"><b>Disputed by ${esc(g.disputed_by)}</b> on ${when(g.disputed_at)}. It does not count until both players agree.</div>`

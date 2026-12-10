@@ -271,12 +271,28 @@ results or log games. Once YouTube confirms the stream is live, subscribed devic
 receive “House stream is live” and the site shows a watch banner. No notification
 is sent while a manual stream is still starting.
 
-Creating a challenge during a manual stream queues that challenge, stops OBS,
-and waits for YouTube to finish the manual broadcast before creating and starting
-another broadcast titled for the two players. The page shows the pending pair.
-Only one challenge can wait; competing requests are rejected. The queue survives
-server restarts. A manual session ended before it goes live may have no replay.
+Creating a challenge during a **live** manual stream attaches the challenge to the
+same OBS/YouTube broadcast. There is no stop/start, rebind, or new YouTube event.
+The site heading becomes the players' names and normal created/live push alerts
+are queued. YouTube's broadcast title stays House stream. Only one challenge can
+run at a time. Wait for a starting stream to become live before challenging.
 
-After merging, pull the code on the Mac mini and restart the board server using
-its usual launch method. Startup creates the two new metadata/queue tables in the
-existing database automatically. No new credentials or OBS settings are needed.
+During a challenge, End stream is hidden and the server rejects stop requests,
+including stale requests carrying the house session's ID. Cancel challenge is an
+explicit way to abandon the challenge; for an attached challenge it leaves the
+house stream running. A result that needs review still blocks a new challenge
+until it is reviewed or cancelled.
+
+After scoring, the main player returns to House stream and Results / Replay tabs
+appear below it. Challenges save approximate start/end positions from the OBS
+output clock (including five seconds before the challenge starts). They play a
+bounded section of the same YouTube video; this is not an extracted video. Live
+DVR, ingest delay, reconnects, and archive processing can affect availability or
+timing. A channel owner can use YouTube Studio → Create highlight with these
+positions to create a separate video while the stream continues. YouTube's
+public Data API does not expose that Studio operation, so this PR does not
+promise automatic standalone highlight videos or record locally.
+
+After merging, pull main on the Mac mini and restart the board server using its
+usual launch method. Startup migrates challenge metadata/indexes transactionally
+and preserves existing results. No new credentials or OBS settings are needed.

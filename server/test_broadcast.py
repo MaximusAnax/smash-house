@@ -76,7 +76,7 @@ class ChallengeTests(unittest.TestCase):
             self.active = True
         if action == "stop":
             self.active = False
-        data = {"active": self.active, "recording": False}
+        data = {"active": self.active, "recording": False, "duration_ms": 120000}
         if action == "screenshot":
             data["image"] = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
         return data
@@ -136,25 +136,68 @@ class ChallengeTests(unittest.TestCase):
         self.assertEqual(broadcast.current(self.conn)["status"], "ended")
         self.assertEqual(self.conn.execute("SELECT count(*) FROM games").fetchone()[0], 0)
 
-    def test_challenge_waits_for_manual_replay_then_starts_new_event(self):
+    def test_challenge_joins_house_stream_and_scores_without_stopping_it(self):
+        old = self.manual()
+        self.tick(3)
+        calls = len(self.calls)
+        match = self.challenge()
+        self.assertEqual(self.challenge()["id"], match["id"])
+        with self.assertRaises(broadcast.BroadcastError):
+            self.challenge(token="competing-request")
+        self.tick()
+        current = broadcast.current(self.conn)
+        self.assertEqual(current["parent_id"], old["id"])
+        self.assertEqual(current["youtube_id"], current["house_stream"]["youtube_id"])
+        self.assertEqual(current["status"], "live")
+        for challenge_id in (old["id"], current["id"]):
+            with self.assertRaises(broadcast.BroadcastError):
+                self.command("stop", challenge_id)
+        self.finish()
+        current = broadcast.current(self.conn)
+        self.assertEqual(current["id"], old["id"])
+        self.assertEqual(current["status"], "live")
+        self.assertEqual(current["recent_challenges"][0]["game_id"], 1)
+        self.assertEqual(current["recent_challenges"][0]["replay_start_s"], 115)
+        self.assertEqual(current["recent_challenges"][0]["replay_end_s"], 120)
+        self.assertTrue(self.active)
+        self.assertEqual(len(self.events), 1)
+        self.assertNotIn(("obs", "stop"), self.calls[calls:])
+        self.assertNotIn(("obs", "start"), self.calls[calls:])
+        self.assertNotIn(("youtube", "finish"), self.calls[calls:])
+        self.command("stop")
+        self.tick()
+        self.assertFalse(self.active)
+        self.assertEqual(broadcast.current(self.conn)["mode"], "manual")
+
+    def test_cancelling_embedded_challenge_preserves_house_stream_and_survives_restart(self):
         old = self.manual()
         self.tick(3)
         self.challenge()
-        self.challenge()  # duplicate delivery is harmless
-        with self.assertRaises(broadcast.BroadcastError):
-            self.challenge(token="competing-request")
-        with patch.object(broadcast, "youtube", return_value={"status": "live"}):
-            self.tick()
+        server.init()
+        self.tick()
+        self.command("cancel")
+        self.tick()
         self.assertEqual(broadcast.current(self.conn)["id"], old["id"])
+        self.assertTrue(self.active)
+        self.challenge(token="next-challenge")
+        self.tick()
+        self.assertEqual(broadcast.current(self.conn)["status"], "live")
         self.assertEqual(len(self.events), 1)
-        self.tick(5)
-        new = broadcast.current(self.conn)
-        self.assertNotEqual(new["id"], old["id"])
-        self.assertEqual(new["mode"], "challenge")
-        self.assertEqual(new["status"], "live")
-        self.assertEqual(len(self.events), 2)
-        self.assertIn(("youtube", "finish"), self.calls)
-        self.assertNotIn(("youtube", "cancel"), self.calls)
+
+    def test_embedded_challenge_pushes_created_and_live_once(self):
+        import notifications
+        self.manual()
+        self.tick(3)
+        with patch.object(notifications, "public_config", return_value={"enabled": True}):
+            notifications.observe(self.conn, broadcast.current(self.conn))
+            match = self.challenge()
+            notifications.observe(self.conn, match)
+            self.tick()
+            notifications.observe(self.conn, broadcast.current(self.conn))
+            notifications.observe(self.conn, broadcast.current(self.conn))
+        events = [json.loads(row[0]) for row in self.conn.execute("SELECT payload FROM push_events WHERE challenge_id=?", (match["id"],))]
+        self.assertEqual({event["kind"] for event in events}, {"created", "live"})
+        self.assertTrue(all("Cobalt vs. Quill" in event["body"] for event in events))
 
     def test_idle_worker_leaves_obs_idle(self):
         self.tick(3)
@@ -272,15 +315,15 @@ class ChallengeTests(unittest.TestCase):
         self.assertTrue(server.add_game(self.conn, body)["duplicate"])
         self.challenge("request-0002")
 
-    def test_reader_failure_is_visible_and_manual_finish_still_works(self):
+    def test_reader_failure_is_visible_and_cancel_still_works(self):
         self.live()
         self.raw = {"screen": "error", "players": [], "missing": ["reader"]}
         self.tick()
         self.assertIn("reader", broadcast.current(self.conn)["error"])
-        self.command("stop")
+        self.command("cancel")
         self.tick()
         self.assertFalse(self.active)
-        self.assertEqual(broadcast.current(self.conn)["status"], "needs_result")
+        self.assertEqual(broadcast.current(self.conn)["status"], "cancelled")
 
     def test_lost_youtube_create_reply_is_recovered_without_duplicate(self):
         self.challenge()

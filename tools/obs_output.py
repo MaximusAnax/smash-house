@@ -84,6 +84,7 @@ def main():
             status = client.get_stream_status()
             print(json.dumps({"active": status.output_active,
                               "reconnecting": status.output_reconnecting,
+                              "duration_ms": getattr(status, "output_duration", None),
                               "recording": recording.output_active}))
     except Exception:
         print("OBS connection failed. Check OBS, port 4455, and its WebSocket password.", file=sys.stderr)
