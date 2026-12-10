@@ -424,13 +424,13 @@
   function drawChallengeAlert() {
     const box = document.getElementById("challenge-alert");
     const match = state?.broadcast;
-    const active = match && match.mode !== "manual" && ["creating", "starting", "waiting", "live"].includes(match.status);
+    const active = match && (match.mode === "manual" ? match.status === "live" : ["creating", "starting", "waiting", "live"].includes(match.status));
     box.hidden = !active;
     const signature = active ? match.id + ":" + match.status + ":" + match.p1 + ":" + match.p2 + ":" + alertOffline : "";
     if (box.dataset.match === signature) return;
     box.dataset.match = signature;
     box.innerHTML = active ? `<a href="#/stream"><span class="pill ${match.status === "live" && !alertOffline ? "live-pill" : ""}">${alertOffline ? "Last known match" : match.status === "live" ? "Live now" : "Challenge starting"}</span>
-      <span>${esc(match.p1)} vs. ${esc(match.p2)}</span><b>Watch ${icon("chev")}</b></a>` : "";
+      <span>${match.mode === "manual" ? "House stream is live" : esc(match.p1) + " vs. " + esc(match.p2)}</span><b>Watch ${icon("chev")}</b></a>` : "";
   }
 
   async function pollChallengeAlerts() {
@@ -451,7 +451,7 @@
     const supported = "PushManager" in window && "Notification" in window && "serviceWorker" in navigator && window.isSecureContext;
     const needsInstall = ios && !STANDALONE;
     const configured = !!state.config.push?.enabled;
-    app.innerHTML = `<h1>Challenge alerts</h1><p class="lede">Know when a challenge starts and when the fight goes live.</p>
+    app.innerHTML = `<h1>Challenge alerts</h1><p class="lede">Know when a challenge starts, when the fight goes live, and when a manual house stream is live.</p>
       <div class="card notification-card"><h2>In the website</h2><p>When a match is starting or live, a Watch banner appears on every page. No permission needed.</p></div>
       <div class="card notification-card"><h2>On this device</h2><p>Get push alerts even when Smash House is closed. Tap an alert to open House stream.</p>
       ${needsInstall ? '<p>Add Smash House to your Home Screen, open it from that icon, then enable alerts here.</p><a class="btn" href="#/install">Add to Home Screen</a>' : ""}
@@ -461,7 +461,7 @@
       <p class="error" id="push-error" role="alert"></p>
       <button class="btn" id="push-enable" ${!supported || needsInstall || !configured ? "hidden" : ""} disabled>Enable push alerts</button>
       <button class="btn quiet" id="push-disable" hidden>Turn off push alerts</button></div>
-      <p class="muted small">Alerts are optional, apply to this device, and cover house challenges. Your phone's notification and Focus settings control how they appear.</p>`;
+      <p class="muted small">Alerts are optional, apply to this device, and cover house challenges and manual streams going live. Your phone's notification and Focus settings control how they appear.</p>`;
     if (!supported || needsInstall) return;
     const registration = await pushWorker;
     if (location.hash !== "#/notifications") return;

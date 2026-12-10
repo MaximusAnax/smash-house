@@ -103,6 +103,25 @@ class NotificationTests(unittest.TestCase):
         self.assertEqual(self.count("push_events"), 2)
         self.assertEqual(self.count("push_deliveries"), 1)
 
+    def test_manual_stream_notifies_once_only_when_live(self):
+        self.subscribe()
+        self.match["mode"] = "manual"
+        for status in ("creating", "starting", "waiting", "stopping", "ended", "cancelled"):
+            notifications.observe(self.conn, dict(self.match, status=status))
+        self.assertEqual(self.count("push_events"), 0)
+        self.match["status"] = "live"
+        notifications.observe(self.conn, self.match)
+        notifications.observe(self.conn, self.match)
+        self.assertEqual(self.count("push_events"), 1)
+        self.assertEqual(self.count("push_deliveries"), 1)
+        with patch.object(notifications, "send", return_value={"0": "sent"}) as send:
+            notifications.deliver(server.DB_PATH)
+            notifications.deliver(server.DB_PATH)
+            send.assert_called_once()
+            payload = send.call_args.args[1]
+            self.assertEqual(payload["title"], "House stream is live")
+            self.assertEqual(payload["body"], "Tap to watch the house stream.")
+
     def test_delivery_is_not_repeated_after_restart(self):
         self.subscribe()
         notifications.observe(self.conn, self.match)

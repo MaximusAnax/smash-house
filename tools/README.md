@@ -267,7 +267,9 @@ and [Google's refresh-token expiration guidance](https://developers.google.com/i
 House stream → **Go live** starts a new unlisted YouTube broadcast without choosing
 players. The house code is required. **End stream** stops OBS and finishes the
 YouTube broadcast; its replay remains on YouTube. Manual streams do not scan
-results, log games, or send challenge notifications.
+results or log games. Once YouTube confirms the stream is live, subscribed devices
+receive “House stream is live” and the site shows a watch banner. No notification
+is sent while a manual stream is still starting.
 
 Creating a challenge during a manual stream queues that challenge, stops OBS,
 and waits for YouTube to finish the manual broadcast before creating and starting
