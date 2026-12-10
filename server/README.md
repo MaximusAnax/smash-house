@@ -67,6 +67,20 @@ job exports challenge status with the board. This workflow uses three-stock 1v1
 results, matching the existing reader. The first real capture-card test should
 verify gameplay recognition, readable stats, and the channel's embedding access.
 
+## Continuous house streams
+
+Go live starts a manual session that only streams until an explicit challenge is
+created. A challenge joins that session without restarting OBS or YouTube. End
+stream is blocked while an attached challenge is active. Anyone with the house
+code can finish the challenge for manual result review, or cancel it, without
+ending the house stream. Standalone challenges keep Finish manually as their
+OCR fallback, preserving their own YouTube replay. Missing replay timing never
+blocks completion. The page warns after ten hours but never cuts a match off.
+
+The website checks `config.manual_streams` before offering Go live. On the live
+mini, update through its existing installer, not just the source checkout; see
+[manual-stream rollout notes](../tools/README.md#manual-house-streams).
+
 ## Scoring
 
 - Everyone starts at 1500. A game moves points from the loser to the winner: more for beating someone rated above you, less for beating someone below (Elo, K = 32).

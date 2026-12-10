@@ -3,8 +3,10 @@
 A leaderboard for 1v1 Super Smash Bros. Ultimate games in our house. You scan the results screen with your phone, the game is logged, and everyone's rating, league and rank update.
 
 With the optional OBS and YouTube setup, players can create one challenge at a
-time from Players. The challenge gets its own livestream and replay, and the
-capture-card results screen is read automatically at the end. Setup is covered
+time from Players. Challenges can get their own livestream, or join an ongoing
+manual house stream without interrupting it. The capture-card results screen is
+read automatically at the end; recovery controls are available to anyone with
+the house code. Manual sessions warn after ten hours to help protect replays. Setup is covered
 in [tools/README.md](tools/README.md).
 
 Challenge banners appear across the website, with optional device push alerts

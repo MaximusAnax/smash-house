@@ -13,6 +13,8 @@ import uuid
 
 import reader
 
+ARCHIVE_WARNING_AFTER_S = 10 * 60 * 60
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS challenges (
   id TEXT PRIMARY KEY, client_id TEXT NOT NULL UNIQUE,
@@ -72,6 +74,9 @@ def public_match(match):
     public = {key: match.get(key) for key in (
         "id", "mode", "parent_id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at",
         "replay_start_s", "replay_end_s")}
+    public["archive_warning"] = (match["mode"] == "manual"
+        and match["status"] not in ("ended", "cancelled")
+        and time.time() - match["created_at"] >= ARCHIVE_WARNING_AFTER_S)
     if match.get("parent_id") and match["result_json"]:
         fields = json.loads(match["result_json"])
         public["result"] = {k: fields.get(k) for k in ("winner", "stocks", "duration_s")}
@@ -185,12 +190,17 @@ def command(conn, body, clean_tag):
             raise BroadcastError(409, "A challenge is already happening. Open House stream to watch it.")
         return {"broadcast": current(conn)}
     match = latest(conn)
-    if action == "stop" and match and match["mode"] != "manual" and match["status"] not in ("ended", "cancelled", "needs_result"):
+    if action == "stop" and match and match.get("parent_id") and match["status"] not in ("ended", "cancelled"):
         raise BroadcastError(409, "The stream cannot be ended during a challenge. Finish or cancel the challenge first.")
     if not match or body.get("challenge_id") != match["id"]:
         raise BroadcastError(409, "The challenge changed. Refresh before trying again.")
     if action == "stop":
         if match["status"] not in ("ended", "cancelled", "needs_result"):
+            save(conn, match, status="stopping", finish_kind="manual", stopped_at=time.time(), error=None)
+    elif action == "finish_challenge":
+        if not match.get("parent_id"):
+            raise BroadcastError(400, "Use Finish manually for a standalone challenge.")
+        if match["status"] not in ("ended", "cancelled", "needs_result", "stopping"):
             save(conn, match, status="stopping", finish_kind="manual", stopped_at=time.time(), error=None)
     elif action == "cancel":
         if match["status"] not in ("ended", "cancelled"):
@@ -343,21 +353,26 @@ def tick(conn, add_game):
                 save(conn, match, error=None)
         elif phase == "stopping":
             if match.get("parent_id"):
-                if match["replay_end_s"] is None:
-                    elapsed = output("status").get("duration_ms")
-                    end = max(0, int(elapsed / 1000)) if isinstance(elapsed, (int, float)) else None
-                    save(conn, match, replay_end_s=end)
+                # Cancellation is a local state change. OBS may be unavailable.
                 if match["finish_kind"] == "cancel":
                     save(conn, match, status="cancelled", error=None)
+                    return True
+                if match["replay_end_s"] is None:
+                    try:
+                        elapsed = output("status").get("duration_ms")
+                    except BroadcastError:
+                        # Missing replay timing must not block scoring or manual review.
+                        elapsed = None
+                    end = max(0, int(elapsed / 1000)) if isinstance(elapsed, (int, float)) else None
+                    save(conn, match, replay_end_s=end)
+                fields = json.loads(match["result_json"]) if match["result_json"] else None
+                if fields and complete_result(fields):
+                    out = add_game(conn, dict(fields, challenge_id=match["id"], youtube_id=match["youtube_id"],
+                        client_id="challenge-" + match["id"], logged_by=match["p1"],
+                        played_at=datetime.fromtimestamp(match["stopped_at"], timezone.utc).isoformat()), verified_challenge=True)
+                    save(conn, match, status="ended", game_id=out["game_id"], error=None)
                 else:
-                    fields = json.loads(match["result_json"]) if match["result_json"] else None
-                    if fields and complete_result(fields):
-                        out = add_game(conn, dict(fields, challenge_id=match["id"], youtube_id=match["youtube_id"],
-                            client_id="challenge-" + match["id"], logged_by=match["p1"],
-                            played_at=datetime.fromtimestamp(match["stopped_at"], timezone.utc).isoformat()), verified_challenge=True)
-                        save(conn, match, status="ended", game_id=out["game_id"], error=None)
-                    else:
-                        save(conn, match, status="needs_result", error="The house stream continues. Review the challenge result.")
+                    save(conn, match, status="needs_result", error="The house stream continues. Review the challenge result.")
                 return True
             if match["obs_started"] and output("stop")["active"]:
                 return True

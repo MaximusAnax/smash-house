@@ -354,6 +354,7 @@ def build_state(conn, now=None):
                    "rank_steps": rating.RANK_STEPS, "place_games": rating.PLACE_GAMES,
                    "place_opponents": rating.PLACE_OPPONENTS, "dispute_hours": DISPUTE_HOURS,
                    "scan": reader.enabled(), "stream_controls": broadcast.enabled(),
+                   "manual_streams": broadcast.enabled(),
                    "push": notifications.public_config()},
         "broadcast": broadcast.current(conn),
         "launch": launch,

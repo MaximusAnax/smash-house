@@ -528,6 +528,8 @@
         <a class="btn go" href="#/stream">Open House stream</a>`;
       return;
     }
+    const joinsHouseStream = state.broadcast?.mode === "manual" && state.broadcast.status === "live";
+    const streamStarting = challengeActive() && state.broadcast?.mode === "manual" && !joinsHouseStream;
     const opponents = state.players.filter((player) => !same(player.tag, me()));
     const pending = store.get("challenge-request", null);
     app.innerHTML = `<h1>Challenge</h1><p class="lede">Who are you playing, ${esc(me())}?</p>
@@ -535,10 +537,10 @@
         <label for="opponent">Choose a player</label>
         <select id="opponent" required><option value="">Choose a player</option>${opponents.map((player) =>
           `<option value="${esc(player.tag)}" ${pending && same(pending.p2, player.tag) ? "selected" : ""}>${esc(player.tag)}</option>`).join("")}</select>
-        <p>A challenge joins the running house stream without interrupting it. The stream cannot be ended until the challenge finishes or is cancelled. Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
+        <p>${joinsHouseStream ? "This challenge joins the house stream without interrupting it. The house stream cannot be ended until the challenge finishes or is cancelled." : streamStarting ? "Wait for the house stream to show Live before starting a challenge." : "This challenge starts its own match stream. If the result is not read automatically, use Finish manually to save the replay and review the result."} Start your fight once the page shows Live, then leave both players' stats visible at the end.</p>
         ${!state.config.stream_controls ? '<p class="note">The Mac mini needs its YouTube and results-reader setup before challenges can go live.</p>' : ""}
         <p class="error" id="challenge-error" role="alert"></p>
-        <button class="btn go" type="submit" ${!state.config.stream_controls || !opponents.length ? "disabled" : ""}>Challenge player</button>
+        <button class="btn go" type="submit" ${!state.config.stream_controls || streamStarting || !opponents.length ? "disabled" : ""}>Challenge player</button>
       </form><p><a href="#/players">Back to players</a></p>`;
     document.getElementById("challenge-form").addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -616,8 +618,7 @@
     const labels = { creating: "Preparing your YouTube broadcast", starting: "Starting the stream",
       waiting: "Waiting for YouTube", live: "Live", stopping: "Saving the replay and result",
       needs_result: "Replay saved · result needs review", ended: "Match finished", cancelled: "Challenge cancelled" };
-    const participant = match && (manual || same(me(), match.p1) || same(me(), match.p2));
-    const canControl = participant && store.get("code", "") && challengeActive();
+    const canControl = store.get("code", "") && challengeActive();
     app.innerHTML = `<h1>${match && !manual ? esc(match.p1) + " vs. " + esc(match.p2) : "House stream"}</h1>
       ${match ? `<p role="status">${match.parent_id && match.status === "creating" ? "Preparing challenge on the house stream" : manual && match.status === "ended" ? "Stream ended · replay saved" : manual && match.status === "stopping" ? "Ending stream and saving replay" : labels[match.status] || "Preparing"}</p>` : "<p>Create a challenge from Players to start a match stream.</p>"}
       ${video?.youtube_id && /^[A-Za-z0-9_-]{11}$/.test(video.youtube_id) && video.status !== "cancelled" ? `
@@ -631,20 +632,23 @@
           <p class="chat-help">If chat does not load, open the match on YouTube. A YouTube sign-in may be needed to post.</p>
           <a class="btn quiet" href="https://www.youtube.com/watch?v=${video.youtube_id}" target="_blank" rel="noopener">Open YouTube chat</a>
         </section>` : ""}</div>` : ""}
+      ${video?.archive_warning ? '<p class="note" role="status">This house stream has reached 10 hours. End it between challenges before 12 hours to protect the replay archive. YouTube may not save longer streams.</p>' : ""}
       ${match?.error ? `<p class="note" role="status">${esc(match.error)}</p>` : ""}
       ${match?.status === "live" && !manual ? "<p>Play your match. At the end, press A to show both stats panels and leave them visible for a few seconds. The result will be read automatically.</p>" : ""}
       <p class="error" id="stream-error" role="alert"></p>
       ${canControl ? `
         ${match.error ? '<button class="btn" data-stream="retry">Retry connection</button>' : ""}
         ${manual && ["creating", "starting", "waiting", "live"].includes(match.status) ? '<button class="btn" data-stream="stop">End stream</button>' : ""}
+        ${!manual && ["creating", "starting", "waiting", "live"].includes(match.status) ? `<button class="btn" data-stream="${match.parent_id ? "finish_challenge" : "stop"}">${match.parent_id ? "Finish challenge" : "Finish manually"}</button>` : ""}
         ${match.status === "needs_result" ? '<button class="btn go" id="stream-result">Review result</button>' : ""}
         ${!manual ? '<p><button class="btn quiet" data-stream="cancel">Cancel challenge</button></p>' : ""}` : ""}
-      ${participant && !store.get("code", "") && challengeActive() ? '<a class="btn" href="#/stream/manage">Manage match</a>' : ""}
+      ${!store.get("code", "") && challengeActive() ? '<a class="btn" href="#/stream/manage">Manage stream or challenge</a>' : ""}
       ${match?.game_id ? `<p><a class="btn go" href="#/game/${match.game_id}">View result</a></p>` : ""}
       ${!challengeActive() || manual ? '<p><a class="btn" href="#/challenge">Challenge a player</a></p>' : ""}
-      ${!challengeActive() && state.config.stream_controls ? '<button class="btn go" data-stream="go_live">Go live</button><p>Stream freely until you choose End stream. Challenges can run inside this stream without interrupting it.</p>' : ""}
+      ${!challengeActive() && state.config.stream_controls && state.config.manual_streams === true ? '<button class="btn go" data-stream="go_live">Go live</button><p>Stream freely until you choose End stream. Challenges can run inside this stream without interrupting it.</p>' : ""}
+      ${!challengeActive() && state.config.stream_controls && state.config.manual_streams !== true ? '<p class="muted">Manual streams will be available after the house streaming setup is updated.</p>' : ""}
       ${manual && challengeActive() ? '<p>This stream stays live across challenges. End stream is unavailable while a challenge is active.</p>' : ""}
-      ${!manual && challengeActive() ? '<p>The stream continues throughout this challenge. Finish or cancel the challenge before ending the stream.</p>' : ""}
+      ${!manual && match?.parent_id && challengeActive() ? '<p>Finish challenge keeps the house stream live and lets you review the result. Cancel challenge discards the match. Anyone with the house code can use these recovery controls.</p>' : ""}
       ${session ? challengeHistoryHtml(match.recent_challenges || []) : ""}
       <p><a href="#/players">Players</a></p>`;
     app.querySelectorAll("[data-stream]").forEach((button) =>
@@ -699,8 +703,7 @@
       return JSON.stringify(view);
     };
     const previous = viewKey(state.broadcast);
-    const participant = state.broadcast && (state.broadcast.mode === "manual" || same(me(), state.broadcast.p1) || same(me(), state.broadcast.p2));
-    if (participant && store.get("code", "")) {
+    if (store.get("code", "")) {
       const out = await api("/broadcast", { action: "status" }).catch(() => null);
       if (out) {
         setBroadcast(out.broadcast);
