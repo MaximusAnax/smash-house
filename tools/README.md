@@ -178,6 +178,26 @@ Restart the existing board server using its usual launch method. Install the
 frontend changes too. Challenge creation becomes available once OBS, YouTube,
 and the reader are configured.
 
+## Hands-off streaming
+
+A challenge should need nobody at the mini: the board tells OBS where to stream
+and starts it. Three things in OBS make that true.
+
+- **No account connected in OBS.** Under Settings → Stream, the service must not
+  show a connected YouTube account. If it does, choose Disconnect Account. With
+  an account connected, OBS answers every start request by asking someone to
+  pick a broadcast under Manage Broadcast, and streams nothing until they do.
+  The board has its own YouTube sign-in from `youtube_setup.py` and gives OBS
+  the stream address itself, so OBS needs none. The board refuses to start a
+  challenge while an account is connected and says so on the page.
+- **OBS is open.** Add OBS to System Settings → General → Login Items for the
+  account that runs it, so it is back after a restart.
+- **The Smash House profile and the capture scene are selected** when OBS
+  opens. OBS reopens with whatever was selected when it was last quit.
+
+The board waits up to ten seconds for OBS to report that it is streaming. If it
+never does, the page says OBS did not start instead of waiting on YouTube.
+
 ## Test one match
 
 Open Players → Challenge, choose an opponent, and create the challenge. The

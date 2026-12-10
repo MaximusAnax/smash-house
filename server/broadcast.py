@@ -61,6 +61,14 @@ def save(conn, match, **fields):
     match.update(fields)
 
 
+# Fixed wording for the failures a helper names. Anything else stays generic.
+HELPER_REASONS = {
+    "obs_account": "OBS has a YouTube account connected, so it waits for someone to pick a broadcast. "
+                   "On the Mac mini, open OBS Settings, then Stream, and choose Disconnect Account.",
+    "obs_not_started": "OBS did not start streaming. Check OBS on the Mac mini for an open window, then retry.",
+}
+
+
 def helper(script, action, body=None):
     interpreter = os.environ.get("OBS_PYTHON")
     if not interpreter:
@@ -73,10 +81,12 @@ def helper(script, action, body=None):
             # Raw helper output can contain private API details. Keep the public error fixed.
             name = "YouTube" if script == "youtube_live.py" else "OBS"
             try:
-                rejected = json.loads(done.stdout).get("rejected") is True
+                detail = json.loads(done.stdout)
+                rejected, reason = detail.get("rejected") is True, detail.get("reason")
             except (ValueError, AttributeError):
-                rejected = False
-            raise BroadcastError(503, name + " could not complete the request. Check the Mac mini setup.",
+                rejected, reason = False, None
+            message = HELPER_REASONS.get(reason if isinstance(reason, str) else None)
+            raise BroadcastError(503, message or name + " could not complete the request. Check the Mac mini setup.",
                                  rejected=rejected)
         result = json.loads(done.stdout)
         if not isinstance(result, dict):
