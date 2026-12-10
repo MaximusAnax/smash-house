@@ -120,6 +120,41 @@ OBS's streaming destination to the house's YouTube encoder stream.
 Enter the WebSocket password at the hidden prompt. The helper prints the OBS
 version, WebSocket version, and output status. Keep the password on the mini.
 
+### Game audio
+
+Run the check with the Switch on and the game making sound. It listens for three
+seconds and prints each audio input's peak level, measured after the input's
+volume fader, which is what reaches the stream. It fails, and says what to look
+at, when the game's input is silent, muted or turned all the way down.
+
+Only the game's input counts. If OBS has one audio input, that is the one. If it
+has more, such as a microphone as well, name the capture card's audio source so
+that sound on another input cannot hide a silent game:
+
+```sh
+~/.local/share/smash-house/obs-venv/bin/python tools/obs_check.py --source "INSERT_AUDIO_SOURCE_NAME_FROM_OBS"
+```
+
+Without `--source` and with more than one input, the check fails and lists the
+input names to choose from.
+
+The usual cause of a silent stream on a Mac is that OBS was never allowed to use
+the microphone. macOS treats the capture card's audio as a microphone. Without
+the permission it gives OBS silence: the source is listed, nothing is muted, the
+stream has an audio track, and there is no error. The only sign is the first
+line of the OBS log (Help → Log Files), `Permission for audio device access
+denied`.
+
+1. Open System Settings → Privacy & Security → Microphone and turn OBS on.
+2. Quit OBS and open it again. The permission is read once, at launch.
+3. Run the check again.
+
+In the scene, game audio needs one Audio Input Capture source set to the capture
+card's audio device, such as `USB2.0 Audio`. Leave its Audio Monitoring on
+Monitor Off unless people listen through the mini. Do not add macOS Audio
+Capture: it records the mini's own sound, not the game, and doubles the game
+audio when monitoring is on.
+
 ## Authorize YouTube once
 
 1. Enable livestreaming on the house YouTube channel. Confirm that an unlisted
