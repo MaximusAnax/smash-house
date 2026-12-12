@@ -98,11 +98,14 @@ def command(conn, body):
 def observe(conn, match):
     if not public_config()["enabled"] or not match or match["status"] not in ("creating", "starting", "waiting", "live"):
         return
+    manual = match.get("mode") == "manual"
+    if manual and match["status"] != "live":
+        return
     kind = "live" if match["status"] == "live" else "created"
     event_id = match["id"] + ":" + kind
     payload = json.dumps({"challenge_id": match["id"], "kind": kind,
-                          "title": "Live now" if kind == "live" else "New house challenge",
-                          "body": match["p1"] + " vs. " + match["p2"]
+                          "title": "House stream is live" if manual else "Live now" if kind == "live" else "New house challenge",
+                          "body": "Tap to watch the house stream." if manual else match["p1"] + " vs. " + match["p2"]
                                   + (" is live. Tap to watch." if kind == "live" else ". The stream is starting.")})
     inserted = conn.execute("INSERT OR IGNORE INTO push_events VALUES (?,?,?,?,?)",
                             (event_id, match["id"], kind, payload, time.time() + 180)).rowcount

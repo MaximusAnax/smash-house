@@ -13,6 +13,8 @@ import uuid
 
 import reader
 
+ARCHIVE_WARNING_AFTER_S = 10 * 60 * 60
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS challenges (
   id TEXT PRIMARY KEY, client_id TEXT NOT NULL UNIQUE,
@@ -22,8 +24,8 @@ CREATE TABLE IF NOT EXISTS challenges (
   error TEXT, last_attempt REAL NOT NULL DEFAULT 0,
   seen_play INTEGER NOT NULL DEFAULT 0, candidate TEXT, candidate_count INTEGER NOT NULL DEFAULT 0,
   result_json TEXT, finish_kind TEXT, stopped_at REAL);
-CREATE UNIQUE INDEX IF NOT EXISTS one_active_challenge ON challenges ((1))
-  WHERE status NOT IN ('ended', 'cancelled');
+CREATE TABLE IF NOT EXISTS broadcast_modes (id TEXT PRIMARY KEY, mode TEXT NOT NULL);
+
 """
 
 
@@ -37,19 +39,65 @@ def enabled():
                 and os.environ.get("YOUTUBE_STREAM_ID") and reader.enabled())
 
 
+def migrate(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(challenges)")}
+    for name, kind in (("parent_id", "TEXT"), ("replay_start_s", "INTEGER"), ("replay_end_s", "INTEGER")):
+        if name not in columns:
+            conn.execute("ALTER TABLE challenges ADD COLUMN " + name + " " + kind)
+    conn.execute("DROP INDEX IF EXISTS one_active_challenge")
+    conn.execute("CREATE UNIQUE INDEX one_active_challenge ON challenges ((1)) "
+                 "WHERE parent_id IS NULL AND status NOT IN ('ended','cancelled')")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS one_embedded_challenge ON challenges ((1)) "
+                 "WHERE parent_id IS NOT NULL AND status NOT IN ('ended','cancelled')")
+
+
+def unpack(conn, row):
+    if not row:
+        return None
+    match = dict(row)
+    mode = conn.execute("SELECT mode FROM broadcast_modes WHERE id=?", (match["id"],)).fetchone()
+    match["mode"] = mode[0] if mode else "challenge"
+    if match.get("parent_id"):
+        parent = conn.execute("SELECT youtube_id FROM challenges WHERE id=?", (match["parent_id"],)).fetchone()
+        match["youtube_id"] = parent[0]
+    return match
+
+
 def latest(conn):
-    row = conn.execute("SELECT * FROM challenges ORDER BY created_at DESC, rowid DESC LIMIT 1").fetchone()
-    return dict(row) if row else None
+    return unpack(conn, conn.execute("SELECT * FROM challenges ORDER BY "
+        "(status NOT IN ('ended','cancelled')) DESC, "
+        "CASE WHEN status NOT IN ('ended','cancelled') THEN (parent_id IS NOT NULL) ELSE 0 END DESC, "
+        "changed_at DESC,rowid DESC LIMIT 1").fetchone())
+
+
+def public_match(match):
+    public = {key: match.get(key) for key in (
+        "id", "mode", "parent_id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at",
+        "replay_start_s", "replay_end_s")}
+    public["archive_warning"] = (match["mode"] == "manual"
+        and match["status"] not in ("ended", "cancelled")
+        and time.time() - match["created_at"] >= ARCHIVE_WARNING_AFTER_S)
+    if match.get("parent_id") and match["result_json"]:
+        fields = json.loads(match["result_json"])
+        public["result"] = {k: fields.get(k) for k in ("winner", "stocks", "duration_s")}
+    if match["status"] == "needs_result" and match["result_json"]:
+        public["suggested_result"] = json.loads(match["result_json"])
+    return public
 
 
 def current(conn):
     match = latest(conn)
     if not match:
         return None
-    public = {key: match[key] for key in (
-        "id", "p1", "p2", "youtube_id", "status", "game_id", "error", "created_at", "changed_at")}
-    if match["status"] == "needs_result" and match["result_json"]:
-        public["suggested_result"] = json.loads(match["result_json"])
+    public = public_match(match)
+    session_id = match.get("parent_id") or (match["id"] if match["mode"] == "manual" else None)
+    if session_id:
+        session = unpack(conn, conn.execute("SELECT * FROM challenges WHERE id=?", (session_id,)).fetchone())
+        public["house_stream"] = public_match(session)
+        public["recent_challenges"] = [public_match(unpack(conn, row)) for row in conn.execute(
+            "SELECT * FROM challenges WHERE parent_id=? AND status IN ('ended','cancelled','needs_result') ORDER BY created_at DESC", (session_id,))]
+    # Returning to an older house session must still supersede a cached challenge.
+    public["revision"] = conn.execute("SELECT max(changed_at) FROM challenges").fetchone()[0]
     return public
 
 
@@ -108,10 +156,10 @@ def command(conn, body, clean_tag):
     action = body.get("action")
     if action == "status":
         return {"broadcast": current(conn)}
-    if action == "challenge":
+    if action in ("challenge", "go_live"):
         if not enabled():
             raise BroadcastError(503, "Automatic challenges need OBS, YouTube, and the results reader set up on the mini.")
-        p1, p2 = clean_tag(body.get("p1")), clean_tag(body.get("p2"))
+        p1, p2 = ("House", "stream") if action == "go_live" else (clean_tag(body.get("p1")), clean_tag(body.get("p2")))
         if p1.lower() == p2.lower():
             raise BroadcastError(400, "Choose another player to challenge.")
         token = body.get("client_id")
@@ -122,20 +170,37 @@ def command(conn, body, clean_tag):
             if {existing["p1"].lower(), existing["p2"].lower()} != {p1.lower(), p2.lower()}:
                 raise BroadcastError(409, "That challenge request already belongs to another pair.")
             return {"broadcast": current(conn)}
+        active = latest(conn)
+        parent = None
+        if active and active["status"] not in ("ended", "cancelled"):
+            if action == "challenge" and active["mode"] == "manual" and active["status"] == "live":
+                parent = active
+            else:
+                raise BroadcastError(409, "A stream or challenge is already active. Wait until it is ready or finish the current challenge.")
         now = time.time()
         try:
-            conn.execute("INSERT INTO challenges (id,client_id,p1,p2,status,created_at,changed_at) VALUES (?,?,?,?,?,?,?)",
-                         (str(uuid.uuid4()), token, p1, p2, "creating", now, now))
+            conn.execute("INSERT INTO challenges (id,client_id,p1,p2,status,created_at,changed_at,parent_id) VALUES (?,?,?,?,?,?,?,?)",
+                         (str(uuid.uuid4()), token, p1, p2, "creating", now, now, parent["id"] if parent else None))
+            if action == "go_live":
+                row = conn.execute("SELECT id FROM challenges WHERE client_id=?", (token,)).fetchone()
+                conn.execute("INSERT INTO broadcast_modes VALUES (?, 'manual')", (row[0],))
             conn.commit()
         except sqlite3.IntegrityError:
             conn.rollback()
             raise BroadcastError(409, "A challenge is already happening. Open House stream to watch it.")
         return {"broadcast": current(conn)}
     match = latest(conn)
+    if action == "stop" and match and match.get("parent_id") and match["status"] not in ("ended", "cancelled"):
+        raise BroadcastError(409, "The stream cannot be ended during a challenge. Finish or cancel the challenge first.")
     if not match or body.get("challenge_id") != match["id"]:
         raise BroadcastError(409, "The challenge changed. Refresh before trying again.")
     if action == "stop":
         if match["status"] not in ("ended", "cancelled", "needs_result"):
+            save(conn, match, status="stopping", finish_kind="manual", stopped_at=time.time(), error=None)
+    elif action == "finish_challenge":
+        if not match.get("parent_id"):
+            raise BroadcastError(400, "Use Finish manually for a standalone challenge.")
+        if match["status"] not in ("ended", "cancelled", "needs_result", "stopping"):
             save(conn, match, status="stopping", finish_kind="manual", stopped_at=time.time(), error=None)
     elif action == "cancel":
         if match["status"] not in ("ended", "cancelled"):
@@ -232,7 +297,14 @@ def tick(conn, add_game):
     save(conn, match, last_attempt=now)
     try:
         phase = match["status"]
-        if phase == "creating":
+        if phase == "creating" and match.get("parent_id"):
+            status = output("status")
+            if not status["active"]:
+                raise BroadcastError(503, "The house stream stopped in OBS. Restore it before starting the challenge.")
+            elapsed = status.get("duration_ms")
+            start = max(0, int(elapsed / 1000) - 5) if isinstance(elapsed, (int, float)) else None
+            save(conn, match, status="live", replay_start_s=start, error=None)
+        elif phase == "creating":
             settings = None
             if not match["youtube_id"]:
                 if match["creation_attempted"]:
@@ -272,10 +344,36 @@ def tick(conn, add_game):
             elif now - match["created_at"] > 120:
                 raise BroadcastError(503, "YouTube has not gone live yet. Check OBS and the YouTube channel.")
         elif phase == "live":
-            read_results(conn, match)
+            if match["mode"] == "manual":
+                if not output("status")["active"]:
+                    save(conn, match, status="stopping", finish_kind="manual", stopped_at=now)
+            else:
+                read_results(conn, match)
             if match["error"]:
                 save(conn, match, error=None)
         elif phase == "stopping":
+            if match.get("parent_id"):
+                # Cancellation is a local state change. OBS may be unavailable.
+                if match["finish_kind"] == "cancel":
+                    save(conn, match, status="cancelled", error=None)
+                    return True
+                if match["replay_end_s"] is None:
+                    try:
+                        elapsed = output("status").get("duration_ms")
+                    except BroadcastError:
+                        # Missing replay timing must not block scoring or manual review.
+                        elapsed = None
+                    end = max(0, int(elapsed / 1000)) if isinstance(elapsed, (int, float)) else None
+                    save(conn, match, replay_end_s=end)
+                fields = json.loads(match["result_json"]) if match["result_json"] else None
+                if fields and complete_result(fields):
+                    out = add_game(conn, dict(fields, challenge_id=match["id"], youtube_id=match["youtube_id"],
+                        client_id="challenge-" + match["id"], logged_by=match["p1"],
+                        played_at=datetime.fromtimestamp(match["stopped_at"], timezone.utc).isoformat()), verified_challenge=True)
+                    save(conn, match, status="ended", game_id=out["game_id"], error=None)
+                else:
+                    save(conn, match, status="needs_result", error="The house stream continues. Review the challenge result.")
+                return True
             if match["obs_started"] and output("stop")["active"]:
                 return True
             if not match["youtube_id"] and match["creation_attempted"]:
@@ -292,6 +390,9 @@ def tick(conn, add_game):
                 if match["youtube_id"] and youtube("finish", match)["status"] != "complete":
                     if now - match["stopped_at"] > 90:
                         raise BroadcastError(503, "YouTube is still finishing the event. Check YouTube Studio, retry, or cancel the challenge.")
+                    return True
+                if match["mode"] == "manual":
+                    save(conn, match, status="ended", error=None)
                     return True
                 fields = json.loads(match["result_json"]) if match["result_json"] else None
                 if fields and complete_result(fields):

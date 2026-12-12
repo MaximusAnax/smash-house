@@ -249,8 +249,8 @@ playback is ready.
 An incomplete read ends the stream and offers Review result. Finish manually,
 Retry connection, and Cancel challenge provide recovery controls. A failed
 YouTube create request is looked up using its challenge marker, so a retry
-cannot blindly create another event. Each completed challenge uses its own
-YouTube video. Neither videos nor screenshot files are saved on the mini.
+cannot blindly create another event. Each standalone challenge uses its own
+YouTube video; challenges inside a house stream share its video. Neither videos nor screenshot files are saved on the mini.
 
 The one-time OBS check sends status requests. The board calls `obs_output.py`
 for local output control and screenshots and `youtube_live.py` for authenticated
@@ -261,3 +261,59 @@ in the helper environment.
 Reference behavior is documented in [YouTube's broadcast lifecycle](https://developers.google.com/youtube/data/live/life-of-a-broadcast),
 [Google's desktop OAuth guide](https://developers.google.com/identity/protocols/oauth2/native-app),
 and [Google's refresh-token expiration guidance](https://developers.google.com/identity/protocols/oauth2#expiration).
+
+## Manual house streams
+
+House stream → **Go live** starts a new unlisted YouTube broadcast without choosing
+players. The house code is required. **End stream** stops OBS and finishes the
+YouTube broadcast; its replay remains on YouTube. Manual streams do not scan
+results or log games. Once YouTube confirms the stream is live, subscribed devices
+receive “House stream is live” and the site shows a watch banner. No notification
+is sent while a manual stream is still starting.
+
+Creating a challenge during a **live** manual stream attaches the challenge to the
+same OBS/YouTube broadcast. There is no stop/start, rebind, or new YouTube event.
+The site heading becomes the players' names and normal created/live push alerts
+are queued. YouTube's broadcast title stays House stream. Only one challenge can
+run at a time. Wait for a starting stream to become live before challenging.
+
+During an attached challenge, End stream is hidden and the server rejects stop
+requests, including stale requests carrying the house session's ID. Anyone with
+the house code can use the recovery controls, even if neither player is around:
+
+- **Finish challenge** keeps the house stream live and offers Review result.
+- **Cancel challenge** abandons the challenge and keeps the house stream live.
+- A standalone challenge retains **Finish manually**, which ends that match's
+  broadcast, preserves its replay, and offers Review result if OCR fails.
+
+Cancellation does not contact OBS. Missing OBS replay timing cannot prevent
+scoring or manual review; the replay range may be unavailable in that case.
+A result needing review still blocks a new challenge until reviewed or cancelled.
+
+The page warns once a manual session reaches ten hours, including while a
+challenge is running. End the stream between challenges before twelve hours:
+[YouTube may not archive streams exceeding twelve hours](https://support.google.com/youtube/answer/6247592).
+There is no automatic time or idle cutoff; a warning never interrupts a challenge.
+
+After scoring, the main player returns to House stream and Results / Replay tabs
+appear below it. Challenges save approximate start/end positions from the OBS
+output clock (including five seconds before the challenge starts). They play a
+bounded section of the same YouTube video; this is not an extracted video. Live
+DVR, ingest delay, reconnects, and archive processing can affect availability or
+timing. A channel owner can use YouTube Studio → Create highlight with these
+positions to create a separate video while the stream continues. YouTube's
+public Data API does not expose that Studio operation, so this PR does not
+promise automatic standalone highlight videos or record locally.
+
+The live Mac mini runs an **installed copy**, not the Git checkout. After merging,
+update its checkout and run the mini's existing installer, following the local
+installation notes on that machine; pulling and restarting alone does not update
+the installed server. Schedule the merge when the installer can follow promptly.
+Do this between streams, since installation restarts the server.
+
+Startup migrates challenge metadata/indexes transactionally and preserves results.
+The installed server exports `config.manual_streams` only when manual streaming
+is configured. The new site hides Go live when that capability is absent, so it
+can coexist with an older server while installation and export publishing catch
+up. After installing, check that the published config enables manual streams
+and the button appears. No new credentials or OBS settings are needed.

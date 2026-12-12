@@ -152,6 +152,8 @@ def init():
         d.chmod(mode)
     conn = db()
     conn.executescript(SCHEMA + broadcast.SCHEMA + notifications.SCHEMA)
+    conn.execute("BEGIN")
+    broadcast.migrate(conn)
     if "youtube_id" not in {row["name"] for row in conn.execute("PRAGMA table_info(games)")}:
         conn.execute("ALTER TABLE games ADD COLUMN youtube_id TEXT")
     conn.commit()
@@ -206,7 +208,7 @@ def period_label(kind, start, end):
 
 def load(conn):
     players = {r["id"]: r["tag"] for r in conn.execute("SELECT id, tag FROM players")}
-    games = [dict(r) for r in conn.execute("SELECT * FROM games WHERE status='ok' ORDER BY at, id")]
+    games = [dict(r) for r in conn.execute("SELECT g.*,c.replay_start_s,c.replay_end_s FROM games g LEFT JOIN challenges c ON c.game_id=g.id WHERE g.status='ok' ORDER BY g.at,g.id")]
     return players, games
 
 
@@ -298,6 +300,7 @@ def game_out(g, note, players):
         "l_before": note["l_before"] if note["l_before"] is not None and note["l_placed"] else None,
         "reason": rating.reason(players[w], players[l], note, g["stocks"]),
         "events": events, "logged_by": g["logged_by"], "youtube_id": g["youtube_id"],
+        "replay_start_s": g.get("replay_start_s"), "replay_end_s": g.get("replay_end_s"),
     }
 
 
@@ -351,6 +354,7 @@ def build_state(conn, now=None):
                    "rank_steps": rating.RANK_STEPS, "place_games": rating.PLACE_GAMES,
                    "place_opponents": rating.PLACE_OPPONENTS, "dispute_hours": DISPUTE_HOURS,
                    "scan": reader.enabled(), "stream_controls": broadcast.enabled(),
+                   "manual_streams": broadcast.enabled(),
                    "push": notifications.public_config()},
         "broadcast": broadcast.current(conn),
         "launch": launch,
@@ -439,7 +443,7 @@ def add_game(conn, body, verified_challenge=False):
         row = conn.execute("SELECT * FROM challenges WHERE id=?", (body["challenge_id"],)).fetchone()
         if not row:
             raise ApiError(400, "That challenge could not be found.")
-        challenge = dict(row)
+        challenge = broadcast.unpack(conn, row)
         if not verified_challenge and challenge["status"] not in ("needs_result", "ended"):
             raise ApiError(409, "Finish the stream before logging this challenge.")
         body["youtube_id"] = challenge["youtube_id"]
