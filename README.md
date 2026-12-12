@@ -38,17 +38,22 @@ MIT. See [`LICENSE`](LICENSE).
 
 ## Where we left off
 
-Dec 8, 2026.
+Dec 11, 2026.
 
-- **Automatic challenges are live on the mini**, running `de7df9a`. A challenge between two players streamed, ended by itself when the stats screen came up, logged the game and attached the YouTube replay. The numbers were checked against the screen.
-- **Two fixes came out of the first real setup**, both merged:
-  - `tools/youtube_setup.py` crashed after sign-in on a channel with more than 50 encoder streams (pull request 5).
-  - The watcher never recognised a fight with no timer, because the damage `%` is usually misread (pull request 6).
+- **The mini runs `b7c4f34`**, installed Dec 11. It reports challenges and manual house streams as available.
+- **Go live is back, as a continuous house stream** (pull request 13). House stream → Go live starts one YouTube broadcast that runs until someone presses End stream. A challenge created while it is live joins the same broadcast, is scored, and leaves the stream running. With no house stream, a challenge still gets its own broadcast, as before.
+- **Also merged since Dec 8:** challenge banners, push alerts and YouTube chat (pull request 8), a local signer for push (9), an audio check in `tools/obs_check.py` (10), and refusing an OBS that has a YouTube account connected (11).
+- **Standalone challenges keep working.** One was live during the Dec 11 install. It survived the restart, ended by itself and logged its game with the replay.
 - **Still unproven:**
+  - No house stream has been run on the mini yet. The first one, with a challenge inside it, is the real test: notifications, the result read, YouTube staying live, and whether the replay start and end line up. Replay positions come from OBS's clock, not YouTube's, so expect them to be approximate.
+  - The service-worker tests have not been run on the mini (no `node` there).
   - The fixed `youtube_setup.py` has not been run end to end. Its first run is the next sign-in.
-  - The gameplay test rests on frames from one match on one stage, and one challenge that finished by itself.
-- **Coming up:** the Google project is in Testing, so the YouTube sign-in expires about seven days after Dec 8. Then run `youtube_setup.py` again and turn challenges back on with the new credentials. Publishing the Google app would end that cycle.
+  - The gameplay test still rests on few real matches.
+- **Coming up:** the Google project is in Testing, so the YouTube sign-in expires about seven days after Dec 8, around Dec 15. Then run `youtube_setup.py` again and turn challenges back on with the new credentials. Publishing the Google app would end that cycle.
 - **Worth knowing:**
+  - A house stream has no time limit. The page warns at ten hours; YouTube may not keep the replay of a stream longer than twelve.
+  - Anyone with the house code can end a house stream, and finish or cancel any challenge.
   - A challenge only scores when the two challenged players are the ones playing, under their board tags. Anyone else's stats screen is ignored, by design.
-  - Installing a new server version restarts it. A live challenge survived that once, but do not count on it.
+  - The page shows Go live only when the server reports `manual_streams`, and only while no challenge is active.
+  - Installing a new server version restarts it. A live challenge has survived that twice, but do not count on it.
   - How the server, the challenge secrets and the board publisher are installed on the mini is written up on the mini, not in this repository.
